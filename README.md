@@ -133,3 +133,4 @@ Guides:
 - [Hugging Face InferenceClient with a custom OpenAI-compatible base URL](huggingface-inferenceclient-custom-openai-compatible-base-url.html)
 - [Which cheap OpenAI-compatible API gateway stays cheap? Five costs to check](which-cheap-openai-compatible-api-gateway-stays-cheap-five-costs.html)
 - [What's a cheap LLM API in 2026? Check it against your own usage](cheap-llm-api-2026-check-it-against-your-own-usage.html)
+- [OpenRouter alternative with a flat rate: flat plan first, capped pay-per-token overflow](openrouter-alternative-with-a-flat-rate.html)

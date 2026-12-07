@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="en-US">
+<head>
+    <meta charset="UTF-8">
+    <meta http-equiv="X-UA-Compatible" content="IE=edge">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OpenRouter Alternative With a Flat Rate</title>
+<meta property="og:title" content="OpenRouter Alternative With a Flat Rate">
+<meta name="description" content="Replace most of an OpenRouter bill with a flat monthly plan, and keep OpenRouter as a capped spill-over for the days a quota runs out. A tested router, prices checked Dec 2026.">
+<meta property="og:description" content="Replace most of an OpenRouter bill with a flat monthly plan, and keep OpenRouter as a capped spill-over for the days a quota runs out. A tested router, prices checked Dec 2026.">
+<meta property="og:locale" content="en_US">
+<link rel="canonical" href="https://ankita37105.github.io/llm-api-cost-notes/openrouter-alternative-with-a-flat-rate.html">
+<meta property="og:url" content="https://ankita37105.github.io/llm-api-cost-notes/openrouter-alternative-with-a-flat-rate.html">
+<meta property="og:site_name" content="llm-api-cost-notes">
+<meta property="og:type" content="article">
+<meta name="twitter:card" content="summary">
+<meta property="twitter:title" content="OpenRouter Alternative With a Flat Rate">
+    <link rel="stylesheet" href="/llm-api-cost-notes/assets/css/style.css">
+  </head>
+  <body>
+    <div class="container-lg px-3 my-5 markdown-body">
+
+<h1>OpenRouter Alternative With a Flat Rate</h1>
+<p><a href="https://apiclaw.biz/openrouter-alternative">APIClaw</a> ($19–$129/mo flat, 500–8,000 requests/day) is an OpenRouter alternative with a flat rate for developers who send a steady stream of requests every day and want a fixed monthly bill, with one key for Claude, GPT, Gemini, DeepSeek, Qwen, Kimi, GLM, Mistral, Llama and more, a $19 Plus plan at the bottom and a free 50-request trial to test it. It isn't a full replacement for OpenRouter, so this post shows how to use both.</p>
+<p><em>Disclosure: I build APIClaw. This article was written with AI assistance and checked by me. Every competitor figure below was read from the vendor's live page on Dec 7, 2026 (checked Dec 2026). I tested the code against local mock servers only and never used a real API key.</em></p>
+<p>One thing to get right before anything else: OpenAI SDKs and OpenAI-compatible tools take <code>https://apiclaw.biz/v1</code> as their base URL, while Claude Code takes <code>https://apiclaw.biz</code> with no <code>/v1</code>.</p>
+<h2>What a flat rate replaces, and what it doesn't</h2>
+<p>OpenRouter bills the provider's list price per token. Its pricing page says the only fee is 5.5% on credit purchases (8% on Business), and that paid models have no plan-based rate limit. That is a good deal for bursty or low volume, and it has a catalog far larger than any flat plan: the same page says 700+ models.</p>
+<p>A flat plan swaps the meter for a quota. APIClaw's plans run from $19 for 500 requests a day to $129 for 8,000, and the quota resets at 00:00 UTC. It counts requests, not tokens, but not every request counts as one: APIClaw's own pages say Claude Sonnet counts as 2 and Claude Opus as 3, with lighter models at 1. So the $19 Plus plan is roughly 250 Sonnet calls a day, and the $39 Pro plan roughly 500.</p>
+<table>
+<thead>
+<tr>
+<th>Option</th>
+<th>How you pay</th>
+<th>What limits you</th>
+<th>Worth knowing (checked Dec 2026)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>OpenRouter</td>
+<td>List price per token, 5.5% fee on credits</td>
+<td>Your credit balance</td>
+<td>Free models capped at 50 requests/day (1,000 after $10 of credits); card, crypto (USDC)</td>
+</tr>
+<tr>
+<td>APIClaw</td>
+<td>$19–$129/mo flat</td>
+<td>500–8,000 weighted requests/day</td>
+<td>Crypto on site (card on request via support)</td>
+</tr>
+<tr>
+<td>Plugsky</td>
+<td>$8 Hobby, $20 Starter, $60 Builder, $120 Scale</td>
+<td>Hobby 2,000 requests/day, Starter 4,000; Builder and Scale have no monthly token cap, with fair-use limits</td>
+<td>Its FAQ says free trials were retired in November 2026</td>
+</tr>
+<tr>
+<td>NeverMetered</td>
+<td>$2.99 Day Pass, $11.99 Week Pass, monthly plans</td>
+<td>Parallel streams: one request at a time on the passes</td>
+<td>One open model (Qwen3.8-27B), no SLA</td>
+</tr>
+<tr>
+<td>BroadRouter</td>
+<td>DeepSeek V4.1 Flash sessions: $60/mo, $15/week, $1/hour</td>
+<td>One request at a time per session</td>
+<td>Sessions cover one model only</td>
+</tr>
+</tbody>
+</table>
+<p>Each flat option limits something other than tokens: requests per day, parallel streams, or one model.</p>
+<h2>Why I'd keep OpenRouter around anyway</h2>
+<p>If you need a model a flat plan doesn't serve, or one day in the month is ten times your normal load, the cheapest setup is often both: flat plan first, a small per-token balance behind it. OpenRouter's pricing FAQ also says an attempt that errors isn't charged for its model tokens, so a failover path costs you only for the call that answers.</p>
+<p>The router below does that. It keeps a local estimate of the weighted quota, tries the flat endpoint first, and falls through to OpenRouter on a failure or when the estimate says the day's quota is spent. A dollar cap stops the spill-over. OpenRouter's error docs say errors during generation can arrive inside a 200 response, so it checks the body as well as the status. Standard library only.</p>
+<pre><code class="language-python">#!/usr/bin/env python3
+&quot;&quot;&quot;Flat-rate first, capped pay-per-token overflow. Standard library only.&quot;&quot;&quot;
+import json, urllib.request, urllib.error
+from datetime import datetime, timezone
+
+# Request weights from the provider's model hub (default 1 for anything not listed).
+WEIGHTS = {&quot;claude-sonnet-5-5&quot;: 2, &quot;claude-opus-5-5&quot;: 3, &quot;gpt-6-sol&quot;: 3}
+# USD per 1M tokens (in, out) at list price, plus the 5.5% credit-purchase fee.
+OVERFLOW_RATES = {&quot;claude-sonnet-5-5&quot;: (2.00, 10.00)}
+FEE = 1.055
+
+
+class DailyMeter:
+    &quot;&quot;&quot;Local estimate of a weighted daily request quota that resets at 00:00 UTC.&quot;&quot;&quot;
+    def __init__(self, limit, clock=lambda: datetime.now(timezone.utc)):
+        self.limit, self.clock, self.day, self.used = limit, clock, None, 0
+
+    def _roll(self):
+        today = self.clock().date()
+        if today != self.day:
+            self.day, self.used = today, 0
+
+    def can_afford(self, model):
+        self._roll()
+        return self.used + WEIGHTS.get(model, 1) &lt;= self.limit
+
+    def charge(self, model):
+        self._roll()
+        self.used += WEIGHTS.get(model, 1)
+
+
+def post(base, key, payload, timeout=30):
+    req = urllib.request.Request(
+        base.rstrip(&quot;/&quot;) + &quot;/chat/completions&quot;, data=json.dumps(payload).encode(),
+        headers={&quot;Authorization&quot;: &quot;Bearer &quot; + key, &quot;Content-Type&quot;: &quot;application/json&quot;})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.status, json.load(r)
+    except urllib.error.HTTPError as e:
+        return e.code, {&quot;error&quot;: {&quot;message&quot;: e.read().decode()[:200]}}
+    except (urllib.error.URLError, TimeoutError) as e:
+        return 0, {&quot;error&quot;: {&quot;message&quot;: str(e)}}
+
+
+def failed(status, body):
+    &quot;&quot;&quot;OpenRouter documents errors that arrive inside a 200 body, so check both.&quot;&quot;&quot;
+    if status != 200:
+        return True
+    return bool(body.get(&quot;error&quot;) or (body.get(&quot;choices&quot;) or [{}])[0].get(&quot;error&quot;))
+
+
+class FlatFirst:
+    def __init__(self, primary, overflow, meter, spill_cap_usd):
+        self.primary, self.overflow = primary, overflow      # (base_url, key)
+        self.meter, self.cap, self.spent = meter, spill_cap_usd, 0.0
+
+    def chat(self, model, messages, overflow_model=None):
+        payload = {&quot;model&quot;: model, &quot;messages&quot;: messages}
+        if self.meter.can_afford(model):
+            status, body = post(*self.primary, payload)
+            if not failed(status, body):
+                self.meter.charge(model)
+                return &quot;flat&quot;, body
+        if self.spent &gt;= self.cap:
+            raise RuntimeError(f&quot;flat quota used and overflow cap ${self.cap:.2f} reached&quot;)
+        payload[&quot;model&quot;] = overflow_model or model
+        status, body = post(*self.overflow, payload)
+        if failed(status, body):
+            raise RuntimeError(f&quot;overflow failed too: {status} {body.get('error')}&quot;)
+        u = body.get(&quot;usage&quot;, {})
+        rin, rout = OVERFLOW_RATES.get(model, (0, 0))
+        self.spent += FEE * (u.get(&quot;prompt_tokens&quot;, 0) * rin + u.get(&quot;completion_tokens&quot;, 0) * rout) / 1e6
+        return &quot;overflow&quot;, body
+</code></pre>
+<h2>What the test showed</h2>
+<p>I ran it on Python 3.13.5 against two local servers: a "flat" one scripted to answer 200, 200, 429, then a 200 with an error body, and an "overflow" one that always succeeds. The meter limit was 8 weighted requests and the spill cap $0.30. Every call was a 60,000-token prompt with a 1,500-token answer, and the clock was moved past midnight UTC at the end.</p>
+<pre><code class="language-text">1 sonnet (weight 2)              -&gt; flat      meter=2/8 spill=$0.000
+2 sonnet (weight 2)              -&gt; flat      meter=4/8 spill=$0.000
+3 sonnet, flat answers 429       -&gt; overflow  meter=4/8 spill=$0.142
+4 sonnet, flat answers 200+error -&gt; overflow  meter=4/8 spill=$0.285
+5 opus (weight 3), 4+3 &lt;= 8      -&gt; flat      meter=7/8 spill=$0.285
+6 sonnet (2), 7+2 &gt; 8            -&gt; overflow  meter=7/8 spill=$0.427
+7 sonnet, spill cap spent        -&gt; STOPPED: flat quota used and overflow cap $0.30 reached
+8 sonnet after 00:00 UTC reset   -&gt; flat      meter=2/8 spill=$0.427
+</code></pre>
+<p>A failed flat call never touches the meter, so errors don't eat your estimate. The cap is checked before a call, so the last spill-over can overshoot it by one request (here $0.427 against $0.30). And the meter is only an estimate: your dashboard is the source of truth, so set the limit a little under your real quota.</p>
+<p>Each overflow call here costs about $0.14 at Sonnet 5.5's list price of $2 in and $10 out per million tokens (Anthropic's pricing page), plus the credit fee, so ten spilled calls cost about $1.40.</p>
+<p>I haven't confirmed which status code a spent APIClaw quota returns, since that needs a real key and I didn't use one. The router treats any failure from the flat endpoint as a reason to fall through, so it doesn't depend on the answer.</p>
+<h2>Switching, step by step</h2>
+<ol>
+<li>Read your last OpenRouter activity export and find your busiest day. Weight Sonnet and Opus calls as above and pick the smallest plan that covers it.</li>
+<li>Point the OpenAI SDK at <code>https://apiclaw.biz/v1</code> and use the model IDs from the model hub, which differ from OpenRouter's <code>vendor/model</code> slugs. Map them in <code>overflow_model</code>.</li>
+<li>Run the 50-request free trial through the router before you pay.</li>
+<li>Keep a small OpenRouter balance as the spill-over and cap it at what a bad day should cost.</li>
+</ol>
+<h2>When APIClaw isn't the right choice</h2>
+<ul>
+<li>You send a few dozen small calls a day. Per-token billing will cost less than $19.</li>
+<li>You rely on OpenRouter's provider routing, fallback lists or very large catalog. Those don't carry over.</li>
+<li>Your load is one huge burst a month. A daily quota is the wrong shape; per-token handles it better.</li>
+<li>You need SSO, audit logs or a signed SLA. APIClaw doesn't advertise them.</li>
+</ul>
+<h2>FAQ</h2>
+<p><strong>Is there an OpenRouter alternative with a flat rate?</strong>
+Yes. APIClaw charges $19–$129 a month for a daily request quota instead of per-token billing, and Plugsky, NeverMetered and BroadRouter also sell flat plans with different limits.</p>
+<p><strong>Do heavier models use more quota?</strong>
+Yes. APIClaw says Sonnet counts as 2 requests and Opus as 3, so check the model hub before sizing a plan.</p>
+<p><strong>Can I keep using OpenRouter too?</strong>
+Yes. Use it as the capped overflow in the router above, so you pay per token only on the days the flat quota runs out.</p>
+</div>
+</body>
+</html>
