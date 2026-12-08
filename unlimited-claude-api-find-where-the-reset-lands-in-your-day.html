@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="en-US">
+<head>
+    <meta charset="UTF-8">
+    <meta http-equiv="X-UA-Compatible" content="IE=edge">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Unlimited Claude API? Every Plan Has a Reset Clock, So Find Where It Lands in Your Day</title>
+<meta property="og:title" content="Unlimited Claude API? Every Plan Has a Reset Clock, So Find Where It Lands in Your Day">
+<meta name="description" content="No Claude API is unlimited, and every plan has a reset clock. Where it lands in your day changes how much a limit hurts. A tested UTC-day script, limits checked Dec 2026.">
+<meta property="og:description" content="No Claude API is unlimited, and every plan has a reset clock. Where it lands in your day changes how much a limit hurts. A tested UTC-day script, limits checked Dec 2026.">
+<meta property="og:locale" content="en_US">
+<link rel="canonical" href="https://ankita37105.github.io/llm-api-cost-notes/unlimited-claude-api-find-where-the-reset-lands-in-your-day.html">
+<meta property="og:url" content="https://ankita37105.github.io/llm-api-cost-notes/unlimited-claude-api-find-where-the-reset-lands-in-your-day.html">
+<meta property="og:site_name" content="llm-api-cost-notes">
+<meta property="og:type" content="article">
+<meta name="twitter:card" content="summary">
+<meta property="twitter:title" content="Unlimited Claude API? Every Plan Has a Reset Clock, So Find Where It Lands in Your Day">
+    <link rel="stylesheet" href="/llm-api-cost-notes/assets/css/style.css">
+  </head>
+  <body>
+    <div class="container-lg px-3 my-5 markdown-body">
+
+<h1>Unlimited Claude API? Every Plan Has a Reset Clock, So Find Where It Lands in Your Day</h1>
+<p><a href="https://apiclaw.biz/unlimited-claude-api/">APIClaw</a> ($19–$129/mo flat, 500–8,000 requests/day) is not an unlimited Claude API: it is a flat monthly price for a daily request quota with no per-token metering, and it fits developers and small teams whose scripts or coding agents call Claude every working day. Every option I checked has something that runs out and a clock that brings it back, and where that clock lands in your own day decides how much a limit actually hurts.</p>
+<p><em>Disclosure: I build APIClaw. This article was written with AI assistance and checked by me. Competitor facts were read from each vendor's live page on Dec 8, 2026 (checked Dec 2026). The code was tested against a local mock server only, with no real API key.</em></p>
+<h2>Two questions instead of "is it unlimited?"</h2>
+<ol>
+<li><strong>What runs out?</strong> Money, requests per minute, a usage window, or requests per day.</li>
+<li><strong>When does it come back, in my time zone?</strong> A per-minute limit refills in seconds. A monthly spend cap can stop work for weeks. A daily quota comes back at a fixed instant, and that instant is the same for everyone in UTC but very different on your wall clock.</li>
+</ol>
+<table>
+<thead>
+<tr>
+<th>Option (checked Dec 2026)</th>
+<th>What runs out</th>
+<th>When it comes back</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Anthropic API, per token</td>
+<td>Rate limits by tier (Start tier: Claude Sonnet 5.5 at 4,000 RPM), and a monthly spend cap: $500 Start, $1,000 Build, $200,000 Scale</td>
+<td>Rate limits refill continuously (token bucket). At the spend cap, requests return 429 until 00:00 UTC on the 1st of next month, unless you get a higher limit</td>
+</tr>
+<tr>
+<td>Claude Max ($100/mo) and Ultra ($200/mo)</td>
+<td>Usage per 5 hours and per week; Ultra has no 5-hour limit for verified accounts and 10x Pro weekly usage</td>
+<td>Rolling 5-hour window and a weekly window. Both plans include monthly API credits ($100 or $200), which are per-token</td>
+</tr>
+<tr>
+<td>OpenRouter</td>
+<td>Your credit balance (402). Free models: 50 requests/day, 1,000 after $10 of credits, 20/min</td>
+<td>Credits come back when you top up. The free-model count is per UTC day</td>
+</tr>
+<tr>
+<td>Plugsky</td>
+<td>Hobby ($8) 2,000 requests/day, Starter ($20) 4,000/day; Builder and Scale are fair use with RPM limits</td>
+<td>Daily limits reset at 00:00 UTC; a warning header arrives at 80%</td>
+</tr>
+<tr>
+<td>APIClaw</td>
+<td>500–8,000 weighted requests/day; Claude Sonnet counts as 2, Opus and GPT-6 Sol as 3, lighter models as 1</td>
+<td>00:00 UTC every day; no 5-hour window or weekly cap</td>
+</tr>
+</tbody>
+</table>
+<p>Three of these reset on UTC midnight. 00:00 UTC is 05:30 in India, 08:00 in Singapore, 01:00 in Berlin, 19:00 the previous evening in New York and 16:00 in San Francisco.</p>
+<h2>Why the reset time matters</h2>
+<p>If you work in India, a UTC day covers your whole working day. Run out at 3 pm and you wait until 05:30 the next morning.</p>
+<p>If you work in California, the quota resets at 4 pm, in the middle of your afternoon. Your morning and early afternoon are one quota day; the last couple of hours are the next one. A heavy Monday gets split across two quota days, and if you run out at 3 pm the wait is under an hour.</p>
+<p>Before you pick a plan size, measure your usage per UTC day, not per calendar day, and check where the reset lands.</p>
+<h2>Log calls, then bucket them by UTC day</h2>
+<p>First, log each successful call. This wraps the OpenAI SDK you already use:</p>
+<pre><code class="language-python"># logged_chat.py
+import json, os
+from datetime import datetime, timezone
+from openai import OpenAI
+
+def logged_chat(client, log_path, **kwargs):
+    resp = client.chat.completions.create(**kwargs)
+    with open(log_path, &quot;a&quot;) as f:
+        f.write(json.dumps({&quot;ts&quot;: datetime.now(timezone.utc).isoformat(),
+                            &quot;model&quot;: kwargs[&quot;model&quot;]}) + &quot;\n&quot;)
+    return resp
+
+client = OpenAI(base_url=&quot;https://apiclaw.biz/v1&quot;,
+                api_key=os.environ[&quot;APICLAW_API_KEY&quot;], max_retries=0)
+r = logged_chat(client, &quot;calls.jsonl&quot;, model=&quot;apiclaw/claude-sonnet-5.5&quot;,
+                messages=[{&quot;role&quot;: &quot;user&quot;, &quot;content&quot;: &quot;Say hi in five words.&quot;}])
+print(r.choices[0].message.content)
+</code></pre>
+<p>OpenAI SDKs and OpenAI-compatible tools take <code>https://apiclaw.biz/v1</code> as the base URL. Claude Code takes <code>https://apiclaw.biz</code> with no <code>/v1</code>, because it adds the Anthropic paths itself.</p>
+<p>Then this standard-library script weights each call, totals each UTC day, and forecasts when today's quota runs out at the last hour's pace:</p>
+<pre><code class="language-python"># reset_clock.py
+import json, math, sys
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
+
+WEIGHTS = {&quot;claude-sonnet-5-5&quot;: 2, &quot;claude-opus-5-5&quot;: 3, &quot;claude-fable-5-1&quot;: 3, &quot;gpt-6-sol&quot;: 3}
+PLANS = [(19, 500), (39, 1000), (59, 1500), (69, 3000), (89, 4000), (99, 6000), (129, 8000)]
+
+def weight(model):
+    return WEIGHTS.get(model.removeprefix(&quot;apiclaw/&quot;).replace(&quot;.&quot;, &quot;-&quot;), 1)
+
+def load(path):
+    with open(path) as f:
+        return [(datetime.fromisoformat(r[&quot;ts&quot;]).astimezone(timezone.utc), r[&quot;model&quot;])
+                for r in map(json.loads, f)]
+
+def utc_days(events):
+    days = {}
+    for t, m in events:
+        days[t.date()] = days.get(t.date(), 0) + weight(m)
+    return days
+
+def smallest_plan(peak, headroom=1.2):
+    need = math.ceil(peak * headroom)
+    return next(((p, q) for p, q in PLANS if q &gt;= need), None)
+
+def forecast(events, quota, now, tz):
+    start = now.astimezone(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    reset = start + timedelta(days=1)
+    today = [(t, m) for t, m in events if start &lt;= t &lt;= now]
+    used = sum(weight(m) for _, m in today)
+    pace = sum(weight(m) for t, m in today if t &gt; now - timedelta(hours=1))
+    empty = None
+    if used &gt;= quota:
+        empty = now
+    elif pace and now + timedelta(hours=(quota - used) / pace) &lt; reset:
+        empty = now + timedelta(hours=(quota - used) / pace)
+    wait = 0 if empty is None else round((reset - empty).total_seconds() / 3600, 1)
+    return {&quot;used&quot;: used, &quot;reset_local&quot;: reset.astimezone(tz),
+            &quot;empty_local&quot;: empty and empty.astimezone(tz), &quot;wait_hours&quot;: wait}
+
+if __name__ == &quot;__main__&quot;:
+    path, tz = sys.argv[1], ZoneInfo(sys.argv[2])
+    days = utc_days(load(path))
+    for d in sorted(days):
+        print(f&quot;{d} UTC  {days[d]:&gt;5} weighted&quot;)
+    print(&quot;smallest plan with 20% headroom:&quot;, smallest_plan(max(days.values())))
+</code></pre>
+<p>Run it as <code>python3 reset_clock.py calls.jsonl Asia/Kolkata</code>. The weights are from APIClaw's model hub.</p>
+<h2>What it showed on one synthetic week</h2>
+<p>I tested the wrapper against a local mock server (it sent <code>POST /v1/chat/completions</code> with <code>apiclaw/claude-sonnet-5.5</code>, and each call was logged). Then I made one synthetic week of all-Sonnet calls, spread evenly over 09:00–18:00 local time: 700 calls on Monday and 300 on each other weekday. I ran it once for a developer in India and once for one in California.</p>
+<pre><code class="language-text">$ python3 reset_clock.py week_india.jsonl Asia/Kolkata
+2026-11-30 UTC   1400 weighted
+2026-12-01 UTC    600 weighted
+2026-12-02 UTC    600 weighted
+2026-12-03 UTC    600 weighted
+2026-12-04 UTC    600 weighted
+smallest plan with 20% headroom: (69, 3000)
+
+$ python3 reset_clock.py week_california.jsonl America/Los_Angeles
+2026-11-30 UTC   1090 weighted
+2026-12-01 UTC    778 weighted
+2026-12-02 UTC    600 weighted
+2026-12-03 UTC    600 weighted
+2026-12-04 UTC    600 weighted
+2026-12-05 UTC    132 weighted
+smallest plan with 20% headroom: (59, 1500)
+</code></pre>
+<p>The work is identical, but the busiest UTC day is 1,400 weighted requests in India and 1,090 in California, because California's Monday is split across the 4 pm reset. With 20% headroom that is a $69 plan in one case and a $59 plan in the other.</p>
+<p>Then I called <code>forecast()</code> at 13:00 local on Monday with a 1,000-request quota. Both developers had used 624 weighted requests, and at the last hour's pace both would run out at 15:24 local time. In India the quota comes back at 05:30 on Tuesday, a <code>wait_hours</code> of 14.1. In California it comes back at 16:00 the same afternoon: 0.6 hours.</p>
+<p>Same usage, same time on the clock, and a 14-hour wait against a 36-minute one. The forecast is only an estimate from your own log; the provider's dashboard is the source of truth. These are synthetic numbers, not measurements; run the script on your own log, or copy your token totals into this <a href="https://ankita37105.github.io/llm-api-cost-notes/calculator.html">LLM API cost calculator</a> to compare with per-token pricing.</p>
+<h2>When APIClaw isn't the right choice</h2>
+<ul>
+<li>Your reset lands mid-morning and your heavy days are unpredictable. A daily quota will strand you; per-token billing with a spend cap may suit you better.</li>
+<li>You send a few dozen small calls a day. Per-token billing will cost less than $19.</li>
+<li>You need the Claude apps themselves (chat, projects, Claude Design). That is what Claude Max and Ultra are for.</li>
+<li>You need SSO, audit logs or a signed SLA. APIClaw doesn't advertise them.</li>
+</ul>
+<p>APIClaw takes crypto on the site (card on request via support at t.me/Apiclaw_support), and there's a free 50-request trial. It serves Claude, GPT, Gemini, DeepSeek, Qwen, Kimi, GLM, Mistral, Llama and more; APIClaw routes requests to models available through publicly available sources and provider APIs.</p>
+<h2>FAQ</h2>
+<p><strong>Is there an unlimited Claude API?</strong>
+No. Anthropic bills per token and caps monthly spend by tier, Claude's subscriptions have usage windows, and flat-price gateways cap requests per day or per minute. What you can get is no per-token billing with a clear daily limit.</p>
+<p><strong>When does APIClaw's daily quota reset?</strong>
+At 00:00 UTC, which is 05:30 in India and 16:00 in California (19:00 in New York).</p>
+<p><strong>Does every Claude call count as one request?</strong>
+No. On APIClaw, Claude Sonnet counts as 2 and Opus as 3. Lighter models count as 1.</p>
+<p><strong>What happens if I hit Anthropic's monthly spend cap?</strong>
+According to Anthropic's rate-limit docs, requests return HTTP 429 until 00:00 UTC on the first of the next month, unless you get a higher limit.</p>
+<p><strong>Related reading:</strong> <a href="https://telegra.ph/Is-there-an-unlimited-Claude-API-Find-out-which-limit-youll-hit-before-it-hits-you-10-31">Is there an unlimited Claude API? Find out which limit you'll hit before it hits you</a> and <a href="https://apiclawnotes.wordpress.com/2026/11/01/what-is-a-flat-rate-ai-api-and-which-limit-are-you-really-paying-for/">What is a flat-rate AI API, and which limit are you really paying for?</a></p>
+</div>
+</body>
+</html>
