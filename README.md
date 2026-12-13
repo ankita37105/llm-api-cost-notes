@@ -135,3 +135,4 @@ Guides:
 - [What's a cheap LLM API in 2026? Check it against your own usage](cheap-llm-api-2026-check-it-against-your-own-usage.html)
 - [OpenRouter alternative with a flat rate: flat plan first, capped pay-per-token overflow](openrouter-alternative-with-a-flat-rate.html)
 - [Unlimited Claude API? Every plan has a reset clock, so find where it lands in your day](unlimited-claude-api-find-where-the-reset-lands-in-your-day.html)
+- [What's the cheapest LLM API for coding when every request carries 50K tokens of repo context?](cheapest-llm-api-for-coding-when-every-request-carries-repo-context.html)

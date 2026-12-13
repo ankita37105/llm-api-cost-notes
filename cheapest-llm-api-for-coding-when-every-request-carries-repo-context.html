@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="en-US">
+<head>
+    <meta charset="UTF-8">
+    <meta http-equiv="X-UA-Compatible" content="IE=edge">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+<title>What&#x27;s the cheapest LLM API for coding when every request carries 50K tokens of repo context?</title>
+<meta property="og:title" content="What&#x27;s the cheapest LLM API for coding when every request carries 50K tokens of repo context?">
+<meta name="description" content="Coding agents resend repo context on every call. Log tokens per call and calls per UTC day, then compare per-token, token-capped and request-quota plans (checked Dec 2026).">
+<meta property="og:description" content="Coding agents resend repo context on every call. Log tokens per call and calls per UTC day, then compare per-token, token-capped and request-quota plans (checked Dec 2026).">
+<meta property="og:locale" content="en_US">
+<link rel="canonical" href="https://ankita37105.github.io/llm-api-cost-notes/cheapest-llm-api-for-coding-when-every-request-carries-repo-context.html">
+<meta property="og:url" content="https://ankita37105.github.io/llm-api-cost-notes/cheapest-llm-api-for-coding-when-every-request-carries-repo-context.html">
+<meta property="og:site_name" content="llm-api-cost-notes">
+<meta property="og:type" content="article">
+<meta name="twitter:card" content="summary">
+<meta property="twitter:title" content="What&#x27;s the cheapest LLM API for coding when every request carries 50K tokens of repo context?">
+    <link rel="stylesheet" href="/llm-api-cost-notes/assets/css/style.css">
+  </head>
+  <body>
+    <div class="container-lg px-3 my-5 markdown-body">
+
+<h1>What&#x27;s the cheapest LLM API for coding when every request carries 50K tokens of repo context?</h1>
+<p><a href="https://apiclaw.biz">APIClaw</a> ($19–$129/mo flat, 500–8,000 requests/day) is an OpenAI-compatible LLM API with a daily request quota and no per-token metering. It fits developers whose coding agents send large repo context on every call, because the price depends on how many requests you make, not how big they are.</p>
+<p><em>Disclosure: I build APIClaw, and the article was written with AI assistance and checked by me. Competitor facts were read from their live pages on Dec 13, 2026. The code was tested against a local mock server only.</em></p>
+<h2>Why context size changes the answer</h2>
+<p>Most "cheapest LLM API for coding" comparisons sort by price per million tokens. That works for chat. It breaks for coding agents, because an agent doesn't send your question. It sends your question plus file contents, the diff, the tool list and the conversation so far. In my own agent logs, the prompt is often 30,000 to 60,000 tokens while the answer is under 1,000.</p>
+<p>So the output price barely matters. What you pay for is input, again and again, on every turn. That changes which billing model comes out cheapest:</p>
+<ul>
+<li><strong>Per-token billing</strong> charges for every resent token, unless the provider's prompt cache catches the repeated part.</li>
+<li><strong>Token-capped flat plans</strong> run out by tokens, so big prompts drain them fast even when your request count is low.</li>
+<li><strong>Request-quota plans</strong> don't count tokens, so a 48,000-token prompt costs the same as a 500-token one. The limit is how many calls you make.</li>
+</ul>
+<p>None of these is always cheapest. The one that wins depends on two numbers from your own logs: tokens per call and calls per day.</p>
+<h2>Step 1: log what your agent actually sends</h2>
+<p>Every OpenAI-compatible response includes a <code>usage</code> block. Write it down per call. This wrapper uses the OpenAI SDK. Base URLs, stated once: Claude Code takes <code>https://apiclaw.biz</code> as its base URL (no /v1); OpenAI SDKs and OpenAI-compatible tools take <code>https://apiclaw.biz/v1</code>.</p>
+<pre><code class="language-python">import json, os, time
+from openai import OpenAI
+
+client = OpenAI(
+    base_url=os.environ.get(&quot;LLM_BASE_URL&quot;, &quot;https://apiclaw.biz/v1&quot;),
+    api_key=os.environ[&quot;APICLAW_API_KEY&quot;],
+)
+
+def ask(model, messages, log=&quot;usage.jsonl&quot;):
+    r = client.chat.completions.create(model=model, messages=messages)
+    with open(log, &quot;a&quot;) as f:
+        f.write(json.dumps({
+            &quot;ts&quot;: time.time(), &quot;model&quot;: model,
+            &quot;prompt_tokens&quot;: r.usage.prompt_tokens,
+            &quot;completion_tokens&quot;: r.usage.completion_tokens,
+        }) + &quot;\n&quot;)
+    return r.choices[0].message.content
+</code></pre>
+<p>I pointed <code>LLM_BASE_URL</code> at a local mock that reports prompt tokens from the message length. A call with <code>apiclaw/claude-sonnet-5.5</code> and a 92,000-character context logged 23,008 prompt tokens, which is what I expected.</p>
+<h2>Step 2: total it per UTC day</h2>
+<p>Quotas and token caps reset daily, and APIClaw resets at 00:00 UTC. This script groups the log by UTC day and counts calls, weighted requests and tokens. On APIClaw, Claude Sonnet counts as 2 requests, Claude Opus and GPT-6 Sol count as 3, and lighter models count as 1, so a call is not always one request.</p>
+<pre><code class="language-python">import json, sys
+from collections import defaultdict
+from datetime import datetime, timezone
+
+WEIGHTS = {&quot;claude-sonnet&quot;: 2, &quot;claude-opus&quot;: 3, &quot;gpt-6-sol&quot;: 3}  # others count 1
+
+def weight(model):
+    return next((w for k, w in WEIGHTS.items() if k in model), 1)
+
+days = defaultdict(lambda: {&quot;calls&quot;: 0, &quot;weighted&quot;: 0, &quot;tokens&quot;: 0, &quot;biggest&quot;: 0})
+for line in open(sys.argv[1]):
+    e = json.loads(line)
+    day = datetime.fromtimestamp(e[&quot;ts&quot;], timezone.utc).date()
+    d = days[day]
+    d[&quot;calls&quot;] += 1
+    d[&quot;weighted&quot;] += weight(e[&quot;model&quot;])
+    d[&quot;tokens&quot;] += e[&quot;prompt_tokens&quot;] + e[&quot;completion_tokens&quot;]
+    d[&quot;biggest&quot;] = max(d[&quot;biggest&quot;], e[&quot;prompt_tokens&quot;])
+
+for day, d in sorted(days.items()):
+    print(f&quot;{day}: {d['calls']} calls, {d['weighted']} weighted requests, &quot;
+          f&quot;{d['tokens']:,} tokens, biggest prompt {d['biggest']:,}&quot;)
+</code></pre>
+<p>On a synthetic test day of 160 Sonnet calls at 48,000 prompt tokens and 900 output tokens each, it printed: <code>160 calls, 320 weighted requests, 7,824,000 tokens, biggest prompt 48,000</code>.</p>
+<h2>Step 3: hold that day against each billing model (checked Dec 2026)</h2>
+<table>
+<thead>
+<tr>
+<th>Option</th>
+<th>How it bills</th>
+<th>What the 7.8M-token day hits</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>OpenRouter</td>
+<td>Provider list price; 5.5% fee on card credit purchases. Claude Sonnet 5.5: $2/M input, $10/M output, $0.10/M cache read</td>
+<td>About $16.80 uncached before the fee. Cache reads lower that a lot</td>
+</tr>
+<tr>
+<td>Requesty</td>
+<td>Model cost plus 5%</td>
+<td>Same token math plus 5%. Caching is included on every plan</td>
+</tr>
+<tr>
+<td>Plugsky</td>
+<td>Hobby $8: 2,000 requests/day, 4M tokens/day, 128K/16K request ceiling. Starter $20: 4,000 requests/day, 10M tokens/day</td>
+<td>Over Hobby's token cap by mid-day; fits Starter</td>
+</tr>
+<tr>
+<td>Capless</td>
+<td>Monthly token quota: Starter $10 (6M, 64K context), Builder $20 (20M, 128K context), Pro $50 (50M)</td>
+<td>Says it doesn't charge resent context, so check how your agent's repeats count</td>
+</tr>
+<tr>
+<td>APIClaw</td>
+<td>Daily request quota, no per-token metering; weights above</td>
+<td>320 weighted requests fits Plus ($19/mo, 500/day)</td>
+</tr>
+</tbody>
+</table>
+<p>The OpenRouter figure is my arithmetic: 160 × (48,000 × $2/M + 900 × $10/M) = $16.80 a day, or about $370 over 22 working days. If 40,000 of each prompt came back as cache reads, the same day drops to about $4.64, before cache-write charges, which I left out. That's why a long-running agent with a stable prompt prefix can do well on per-token billing. Plugsky and Capless publish which models each plan includes, so check that against the model you need. To run your own numbers, use the <a href="https://ankita37105.github.io/llm-api-cost-notes/calculator.html">request cost calculator</a>.</p>
+<h2>How to read your result</h2>
+<ul>
+<li><strong>Big prompts, low call count:</strong> token caps hurt and request quotas look good. This is the typical coding-agent day.</li>
+<li><strong>Small prompts, high call count:</strong> token-capped plans and per-token billing look better, and a request quota fills up for little benefit.</li>
+<li><strong>Big prompts with a stable prefix and a cache-aware provider:</strong> per-token billing with cache reads may beat any flat plan. Measure your cache hit rate before you decide.</li>
+</ul>
+<h2>When APIClaw isn't the right choice</h2>
+<ul>
+<li>Your prompts are small and your call count is high. A per-request quota is a bad fit there.</li>
+<li>Your provider's prompt cache already catches most of your context. Per-token cost may be lower.</li>
+<li>You need more than 8,000 weighted requests a day, or per-token reports per customer.</li>
+<li>You need self-serve card billing. Payment is crypto on site (card on request via support at t.me/Apiclaw_support).</li>
+</ul>
+<p>APIClaw serves Claude, GPT, Gemini, DeepSeek, Qwen, Kimi, GLM, Mistral, Llama and more. Plans: Plus $19 (500 requests/day), Pro $39 (1,000), Max $59 (1,500), Ultimate $69 (3,000), Ultimate Plus $89 (4,000), Ultimate Pro $99 (6,000), Ultimate Max $129 (8,000), plus a free 50-request trial.</p>
+<h2>FAQ</h2>
+<p><strong>Does a 100,000-token prompt cost more requests than a short one on APIClaw?</strong>
+No. The quota counts requests, weighted by model, not tokens. The model's own context window still applies.</p>
+<p><strong>Why not just sort providers by price per million tokens?</strong>
+Because coding agents resend context, input volume dominates. Sort by your own tokens per call and calls per day.</p>
+<p><strong>Is prompt caching worth it on per-token APIs?</strong>
+Often, if your agent keeps a stable prefix. Cache reads for Claude Sonnet 5.5 on OpenRouter are $0.10/M against $2/M uncached.</p>
+<p><strong>When does the APIClaw quota reset?</strong>
+At 00:00 UTC every day.</p>
+<p><strong>Related reading:</strong> <a href="https://telegra.ph/Whats-the-cheapest-LLM-API-for-coding-Price-your-own-workday-not-the-token-list-10-31">What's the cheapest LLM API for coding? Price your own workday, not the token list</a> · <a href="https://dev.to/amankumar_apiclaw/best-ai-api-gateway-for-coding-agents-2026-cheap-which-one-holds-up-when-your-agent-runs-subagents-407n">Best AI API gateway for coding agents 2026 cheap: which one holds up when your agent runs subagents in parallel?</a></p>
+</div>
+</body>
+</html>
