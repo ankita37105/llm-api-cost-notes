@@ -136,3 +136,4 @@ Guides:
 - [OpenRouter alternative with a flat rate: flat plan first, capped pay-per-token overflow](openrouter-alternative-with-a-flat-rate.html)
 - [Unlimited Claude API? Every plan has a reset clock, so find where it lands in your day](unlimited-claude-api-find-where-the-reset-lands-in-your-day.html)
 - [What's the cheapest LLM API for coding when every request carries 50K tokens of repo context?](cheapest-llm-api-for-coding-when-every-request-carries-repo-context.html)
+- [What's the best OpenRouter alternative if most of your spend goes to one or two models?](best-openrouter-alternative-when-spend-goes-to-one-or-two-models.html)

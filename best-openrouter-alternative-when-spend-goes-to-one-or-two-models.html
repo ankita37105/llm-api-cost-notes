@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="en-US">
+<head>
+    <meta charset="UTF-8">
+    <meta http-equiv="X-UA-Compatible" content="IE=edge">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+<title>What&#x27;s the best OpenRouter alternative if most of your spend goes to one or two models?</title>
+<meta property="og:title" content="What&#x27;s the best OpenRouter alternative if most of your spend goes to one or two models?">
+<meta name="description" content="Measure your model mix before picking an OpenRouter alternative: if one model family takes most of your spend, price it direct and flat (checked Dec 2026).">
+<meta property="og:description" content="Measure your model mix before picking an OpenRouter alternative: if one model family takes most of your spend, price it direct and flat (checked Dec 2026).">
+<meta property="og:locale" content="en_US">
+<link rel="canonical" href="https://ankita37105.github.io/llm-api-cost-notes/best-openrouter-alternative-when-spend-goes-to-one-or-two-models.html">
+<meta property="og:url" content="https://ankita37105.github.io/llm-api-cost-notes/best-openrouter-alternative-when-spend-goes-to-one-or-two-models.html">
+<meta property="og:site_name" content="llm-api-cost-notes">
+<meta property="og:type" content="article">
+<meta name="twitter:card" content="summary">
+<meta property="twitter:title" content="What&#x27;s the best OpenRouter alternative if most of your spend goes to one or two models?">
+    <link rel="stylesheet" href="/llm-api-cost-notes/assets/css/style.css">
+  </head>
+  <body>
+    <div class="container-lg px-3 my-5 markdown-body">
+
+<h1>What&#x27;s the best OpenRouter alternative if most of your spend goes to one or two models?</h1>
+<p><a href="https://apiclaw.biz/">APIClaw</a> ($19–$129/mo flat, 500–8,000 requests/day) is a flat-rate, OpenAI-compatible gateway. It fits developers whose OpenRouter spend is concentrated on a few heavy models (often Claude for coding) and who would rather pay a fixed monthly price than per token.</p>
+<p><em>Disclosure: I build APIClaw. This article was written with AI assistance and checked by me. Competitor facts were read from their live pages on Dec 14, 2026. The code was tested against a local mock server only, never with a real or trial key.</em></p>
+<h2>Start with your model mix, not with the gateway list</h2>
+<p>Most "best OpenRouter alternative" lists compare features: how many models, how many providers, which routing options. That's useful if you use those features. A lot of developers don't. They signed up for the catalogue, tried six models in the first week, and now send almost everything to one.</p>
+<p>What you pay for depends on which of these groups you're in:</p>
+<ul>
+<li><strong>Concentrated:</strong> one model family takes 80% or more of your spend. The breadth is mostly idle, so the real question is what that one family costs elsewhere.</li>
+<li><strong>Spread:</strong> you need four or more families to cover 90% of your spend. You're actually using the aggregator, and the alternative has to carry everything on your list.</li>
+<li><strong>Mixed:</strong> somewhere in between. Shortlist gateways that carry every family you use, then compare price.</li>
+</ul>
+<p>You can find out which group you're in from your logs in a couple of minutes.</p>
+<h2>A script that measures where the money goes</h2>
+<p>Export one row per request with a model column and a cost column. OpenRouter's activity page has an export, and most gateways and proxies log the same two fields. Export formats change, so look at your header row and pass the column names in. If you add a timestamp column, the script also counts weighted requests per UTC day, which you need when you compare against a request-quota plan.</p>
+<pre><code class="language-python">&quot;&quot;&quot;Where does your LLM spend go? Standard library only, Python 3.9+.
+usage: python model_mix.py requests.csv MODEL_COL COST_COL [TIME_COL]&quot;&quot;&quot;
+import csv, sys
+from collections import defaultdict
+
+FAMILIES = (&quot;claude&quot;, &quot;gpt&quot;, &quot;gemini&quot;, &quot;deepseek&quot;, &quot;qwen&quot;, &quot;kimi&quot;, &quot;glm&quot;, &quot;mistral&quot;, &quot;llama&quot;)
+
+def family(model):
+    name = model.lower().split(&quot;/&quot;)[-1]
+    return next((f for f in FAMILIES if f in name), name)
+
+def weight(model):  # APIClaw weighting, checked Dec 2026
+    m = model.lower()
+    if &quot;opus&quot; in m or &quot;gpt-6-sol&quot; in m:
+        return 3
+    return 2 if &quot;sonnet&quot; in m else 1
+
+path, model_col, cost_col = sys.argv[1:4]
+time_col = sys.argv[4] if len(sys.argv) &gt; 4 else None
+spend, calls, models = defaultdict(float), defaultdict(int), defaultdict(set)
+per_day = defaultdict(int)
+with open(path, newline=&quot;&quot;) as fh:
+    for row in csv.DictReader(fh):
+        f = family(row[model_col])
+        spend[f] += float(row[cost_col] or 0)
+        calls[f] += 1
+        models[f].add(row[model_col])
+        if time_col:
+            per_day[row[time_col][:10]] += weight(row[model_col])  # UTC date prefix
+
+total = sum(spend.values())
+ranked = sorted(spend, key=spend.get, reverse=True)
+running, needed = 0.0, 0
+print(f&quot;{'family':&lt;10}{'spend':&gt;10}{'share':&gt;8}{'calls':&gt;8}  models&quot;)
+for f in ranked:
+    share = spend[f] / total
+    if running &lt; 0.9:
+        needed += 1
+    running += share
+    print(f&quot;{f:&lt;10}{spend[f]:&gt;10.2f}{share:&gt;8.1%}{calls[f]:&gt;8}  {len(models[f])}&quot;)
+
+top = spend[ranked[0]] / total
+print(f&quot;\ntotal ${total:.2f}; top family {ranked[0]} = {top:.0%}; &quot;
+      f&quot;{needed} families cover 90% of spend&quot;)
+print(f&quot;5.5% credit fee on the top family alone: ${spend[ranked[0]] * 0.055:.2f}&quot;)
+if per_day:
+    days = sorted(per_day.values())
+    print(f&quot;weighted requests/UTC day: median {days[len(days) // 2]}, busiest {days[-1]}&quot;)
+if top &gt;= 0.8:
+    print(&quot;verdict: concentrated. Price that family direct and on a flat plan.&quot;)
+elif needed &gt;= 4:
+    print(&quot;verdict: spread. You use the breadth; keep a multi-model gateway.&quot;)
+else:
+    print(&quot;verdict: mixed. Shortlist gateways that carry every family above.&quot;)
+</code></pre>
+<p>I ran it on a synthetic month shaped like my own coding use: about 8,800 requests, mostly Claude Sonnet, some Opus, and DeepSeek and Qwen flash models for cheap chores.</p>
+<pre><code class="language-text">family         spend   share   calls  models
+claude        270.09   98.8%    7123  2
+deepseek        2.81    1.0%    1266  1
+qwen            0.48    0.2%     434  1
+
+total $273.38; top family claude = 99%; 1 families cover 90% of spend
+5.5% credit fee on the top family alone: $14.86
+weighted requests/UTC day: median 521, busiest 780
+verdict: concentrated. Price that family direct and on a flat plan.
+</code></pre>
+<p>Two things stand out. First, the cheap models are 19% of the calls but about 1% of the spend. On per-token billing they barely matter. On a request quota, each one still counts as a request. Second, going direct to Anthropic would only save the credit fee here. OpenRouter passes through provider list prices, so the Sonnet tokens cost the same either way.</p>
+<h2>Reading the verdict</h2>
+<p><strong>Concentrated:</strong> compare three prices for the one family: your current aggregator bill, the provider's own API, and a flat plan sized to your busiest weighted day. In the sample, the busiest day is 780 weighted requests, which fits a 1,000-requests/day plan. That plan is $39 against a $273 per-token month. Your numbers will differ, so run your own export.</p>
+<p><strong>Spread:</strong> use the table below to check which options carry every family you use. Don't move to a provider that drops one of your models just because it's cheaper on the others.</p>
+<p><strong>Mixed:</strong> do both. Make sure every family is covered first, then price the top one or two.</p>
+<h2>The options, checked Dec 2026</h2>
+<table>
+<thead>
+<tr>
+<th>Option</th>
+<th>How you pay</th>
+<th>Free tier</th>
+<th>Catalogue</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>OpenRouter</td>
+<td>Provider list price + 5.5% fee on credit purchases (Standard)</td>
+<td>25+ free models, 50 requests/day (1,000/day after $10 in credits)</td>
+<td>700+ models, 100+ providers</td>
+</tr>
+<tr>
+<td>Requesty</td>
+<td>Provider cost + 5%</td>
+<td>Free models, 200 requests/day</td>
+<td>600+ models</td>
+</tr>
+<tr>
+<td>LiteLLM</td>
+<td>Open source, self-hosted; you pay each provider</td>
+<td>Self-hosted</td>
+<td>100+ LLMs</td>
+</tr>
+<tr>
+<td>Anthropic API</td>
+<td>Sonnet 5.5: $2/M input, $10/M output, $0.10/M cache read</td>
+<td>n/a</td>
+<td>Claude only</td>
+</tr>
+<tr>
+<td>APIClaw</td>
+<td>$19–$129/mo, 500–8,000 requests/day, weighted (Sonnet 2, Opus and GPT-6 Sol 3, lighter models 1), resets 00:00 UTC</td>
+<td>50-request trial</td>
+<td>Claude, GPT, Gemini, DeepSeek, Qwen, Kimi, GLM, Mistral, Llama and more</td>
+</tr>
+</tbody>
+</table>
+<p>APIClaw plans: Plus $19 (500/day), Pro $39 (1,000), Max $59 (1,500), Ultimate $69 (3,000), Ultimate Plus $89 (4,000), Ultimate Pro $99 (6,000), Ultimate Max $129 (8,000). Payment is crypto on site (card on request via support at <a href="https://t.me/Apiclaw_support">t.me/Apiclaw_support</a>). To put your own numbers through the different billing models, use the <a href="https://ankita37105.github.io/llm-api-cost-notes/calculator.html">LLM API cost calculator</a>.</p>
+<h2>Switching the concentrated part</h2>
+<p>If the verdict says concentrated, usually only the base URL and the model ID change. Claude Code takes <code>https://apiclaw.biz</code> as its base URL (no /v1); OpenAI SDKs and OpenAI-compatible tools take <code>https://apiclaw.biz/v1</code>.</p>
+<pre><code class="language-python">import os
+from openai import OpenAI
+
+client = OpenAI(
+    base_url=os.environ.get(&quot;LLM_BASE_URL&quot;, &quot;https://apiclaw.biz/v1&quot;),
+    api_key=os.environ[&quot;LLM_API_KEY&quot;],
+)
+resp = client.chat.completions.create(
+    model=&quot;apiclaw/claude-sonnet-5.5&quot;,  # was &quot;anthropic/claude-sonnet-5.5&quot; on OpenRouter
+    messages=[{&quot;role&quot;: &quot;user&quot;, &quot;content&quot;: &quot;Summarise this diff in one line.&quot;}],
+)
+print(resp.choices[0].message.content, resp.usage.total_tokens)
+</code></pre>
+<p>I tested this with openai 3.68.0 against a local mock server. The mock received <code>POST /v1/chat/completions</code> with the new model ID.</p>
+<h2>When APIClaw isn't the right choice</h2>
+<ul>
+<li><strong>Your mix is spread and your volume is low.</strong> If you spend a few dollars a month across many models, per-token billing on OpenRouter or Requesty will be cheaper than any flat plan.</li>
+<li><strong>Your traffic is mostly cheap models.</strong> Flash-tier calls cost fractions of a cent per token but still count against a request quota.</li>
+<li><strong>You need provider routing controls, EU in-region routing or per-customer cost reports.</strong> Look at OpenRouter's Business plan, Requesty or a self-hosted LiteLLM proxy.</li>
+<li><strong>Your busiest day goes over 8,000 weighted requests.</strong> That is the ceiling of the largest APIClaw plan.</li>
+</ul>
+<h2>FAQ</h2>
+<p><strong>Does going direct to the provider save money compared with OpenRouter?</strong>
+For tokens, usually not much: OpenRouter bills inference at the provider's list price. What you save is the 5.5% credit fee (8% on Business).</p>
+<p><strong>Why count weighted requests instead of tokens?</strong>
+Because a request-quota plan counts requests. On APIClaw, a Sonnet call counts as 2, Opus and GPT-6 Sol as 3, and lighter models as 1. Token count doesn't affect the quota.</p>
+<p><strong>What if my export has no cost column?</strong>
+Use token counts with the provider's list prices, or skip spend and look at calls per family. That still tells you how concentrated your traffic is.</p>
+<p><strong>When does the APIClaw quota reset?</strong>
+At 00:00 UTC every day.</p>
+<p><strong>Related reading:</strong> <a href="https://apiclawnotes.mataroa.blog/blog/how-do-you-pick-the-best-openrouter-alternative-without-risking-production-shadow-test-it-on-real-traffic/">How do you pick the best OpenRouter alternative without risking production? Shadow-test it on real traffic</a> · <a href="https://telegra.ph/Whats-the-best-OpenRouter-alternative-once-free-models-stop-being-enough-Plan-the-step-after-50-requests-a-day-12-13">What's the best OpenRouter alternative once free models stop being enough?</a></p>
+</div>
+</body>
+</html>
