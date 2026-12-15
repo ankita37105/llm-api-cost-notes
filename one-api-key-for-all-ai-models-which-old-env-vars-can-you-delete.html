@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="en-US">
+<head>
+    <meta charset="UTF-8">
+    <meta http-equiv="X-UA-Compatible" content="IE=edge">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Moving to one API key for all AI models: which old provider keys and env vars can you actually delete?</title>
+<meta property="og:title" content="Moving to one API key for all AI models: which old provider keys and env vars can you actually delete?">
+<meta name="description" content="The switch to one key is a one-line change. The old keys usually stay behind in .env files, CI secrets and SDK defaults. A tested 69-line audit shows where each one is set and read, then a smoke test proves the app runs with only the new key. Competitor facts checked Dec 2026.">
+<meta property="og:description" content="The switch to one key is a one-line change. The old keys usually stay behind in .env files, CI secrets and SDK defaults. A tested 69-line audit shows where each one is set and read, then a smoke test proves the app runs with only the new key. Competitor facts checked Dec 2026.">
+<meta property="og:locale" content="en_US">
+<link rel="canonical" href="https://ankita37105.github.io/llm-api-cost-notes/one-api-key-for-all-ai-models-which-old-env-vars-can-you-delete.html">
+<meta property="og:url" content="https://ankita37105.github.io/llm-api-cost-notes/one-api-key-for-all-ai-models-which-old-env-vars-can-you-delete.html">
+<meta property="og:site_name" content="llm-api-cost-notes">
+<meta property="og:type" content="article">
+<meta name="twitter:card" content="summary">
+<meta property="twitter:title" content="Moving to one API key for all AI models: which old provider keys and env vars can you actually delete?">
+    <link rel="stylesheet" href="/llm-api-cost-notes/assets/css/style.css">
+  </head>
+  <body>
+    <div class="container-lg px-3 my-5 markdown-body">
+
+<h1>Moving to one API key for all AI models: which old provider keys and env vars can you actually delete?</h1>
+<p><a href="https://apiclaw.biz/">APIClaw</a> ($19–$129/mo flat, 500–8,000 requests/day) is a flat-rate, OpenAI-compatible gateway. It fits developers and small teams who call several model families from one project and would rather manage one key and one monthly price than a key, a dashboard and an invoice per provider.</p>
+<p><em>Disclosure: I build APIClaw. This article was written with AI assistance and checked by me. Competitor facts were read from their live pages on Dec 14, 2026. All code was tested against a local mock server only, never with a real or trial key.</em></p>
+<h2>Why the old keys outlive the switch</h2>
+<p>Pointing a project at one API key for all AI models is the easy part: change a base URL and a key. The cleanup is where it goes wrong. A project that grew one provider at a time has keys in at least three places: a <code>.env</code> file on your laptop, secrets in CI, and environment blocks in <code>docker-compose.yml</code> or the hosting dashboard. Some code reads them by name; some reads them without naming them at all, and that causes most of the trouble. The OpenAI Python SDK picks up <code>OPENAI_API_KEY</code> and <code>OPENAI_BASE_URL</code> when you build <code>OpenAI()</code> with no arguments. The Anthropic SDK does the same with <code>ANTHROPIC_API_KEY</code>, <code>ANTHROPIC_AUTH_TOKEN</code> and <code>ANTHROPIC_BASE_URL</code>. Against a local mock, with only those variables set, both <code>OpenAI()</code> and <code>Anthropic()</code> sent their requests to the mock. So a file that says <code>client = OpenAI()</code> keeps using the old provider key, on the old provider's bill, for as long as that key sits in the environment.</p>
+<p>Delete keys blindly and you find the hidden readers in production. Never delete them and you keep paying the old providers and keep secrets around that could leak.</p>
+<h2>The audit: where each variable is set, and where it is read</h2>
+<p>The script maps where each variable is <em>set</em> (<code>.env*</code> files, YAML for CI and compose, Dockerfiles) against where it is <em>read</em> in Python or JavaScript, split into required reads (<code>os.environ["X"]</code>, <code>process.env.X</code>) and optional reads with a default (<code>os.environ.get</code>, <code>os.getenv</code>, <code>process.env.X ??</code>). It checks <code>requirements.txt</code>, <code>pyproject.toml</code> and <code>package.json</code> for SDKs that read variables on their own. Each variable gets one verdict:</p>
+<ul>
+<li><strong>STILL READ</strong>: a provider key your code reads by name. That code path skips the gateway.</li>
+<li><strong>MISSING</strong>: a required read that nothing sets. The next deploy fails.</li>
+<li><strong>IMPLICIT</strong>: set, not named in code, but an installed SDK reads it. Point it at the gateway or delete it, then check every no-argument client.</li>
+<li><strong>RETIRE</strong>: a provider key nothing reads. Delete it from <code>.env</code> and CI secrets, then revoke it at the provider.</li>
+<li><strong>KEEP</strong>: the gateway key, base URL and model variables.</li>
+</ul>
+<p>It also flags a gateway base URL with the wrong <code>/v1</code> suffix and, given a file of model IDs, any <code>MODEL_*</code> value not on the list.</p>
+<pre><code class="language-python">&quot;&quot;&quot;env_audit.py: before moving to one API key, list every provider env var:
+where it is set, where it is read, and what to do with it. Stdlib only.&quot;&quot;&quot;
+import re, sys, pathlib
+
+PROVIDER = re.compile(r&quot;\b((?:OPENAI|ANTHROPIC|GEMINI|GOOGLE|DEEPSEEK|MISTRAL|GROQ|&quot;
+                      r&quot;TOGETHER|OPENROUTER|DASHSCOPE|MOONSHOT|ZHIPU|XAI|COHERE)&quot;
+                      r&quot;_(?:API_KEY|BASE_URL|API_BASE|AUTH_TOKEN))\b&quot;)
+GATEWAY = {&quot;LLM_API_KEY&quot;, &quot;LLM_BASE_URL&quot;}  # the one key you keep
+# Env vars an SDK reads on its own when you build a client with no arguments.
+IMPLICIT = {&quot;openai&quot;: [&quot;OPENAI_API_KEY&quot;, &quot;OPENAI_BASE_URL&quot;],
+            &quot;anthropic&quot;: [&quot;ANTHROPIC_API_KEY&quot;, &quot;ANTHROPIC_AUTH_TOKEN&quot;, &quot;ANTHROPIC_BASE_URL&quot;]}
+SKIP = {&quot;.git&quot;, &quot;node_modules&quot;, &quot;.venv&quot;, &quot;venv&quot;, &quot;dist&quot;, &quot;build&quot;, &quot;__pycache__&quot;}
+SET_RE = re.compile(r&quot;^\s*(?:-\s*|export\s+|ENV\s+)?([A-Z][A-Z0-9_]+)\s*[:=]\s*(.*)$&quot;)
+READ_REQ = re.compile(r&quot;os\.environ\[\s*['\&quot;]([A-Z0-9_]+)|process\.env\.([A-Z0-9_]+)\b(?!\s*\?\?)&quot;)
+READ_OPT = re.compile(r&quot;(?:os\.environ\.get|os\.getenv)\(\s*['\&quot;]([A-Z0-9_]+)|process\.env\.([A-Z0-9_]+)\s*\?\?&quot;)
+
+def files(root):
+    for p in root.rglob(&quot;*&quot;):
+        if p.is_file() and not SKIP &amp; set(p.relative_to(root).parts):
+            yield p
+
+def audit(root, models=None):
+    sets, reads, sdks = {}, {}, set()
+    for p in files(root):
+        rel, text = str(p.relative_to(root)), p.read_text(errors=&quot;ignore&quot;)
+        is_cfg = p.name.startswith(&quot;.env&quot;) or p.suffix in {&quot;.yml&quot;, &quot;.yaml&quot;} or p.name == &quot;Dockerfile&quot;
+        for n, line in enumerate(text.splitlines(), 1):
+            if is_cfg and (m := SET_RE.match(line)):
+                sets.setdefault(m[1], []).append((f&quot;{rel}:{n}&quot;, m[2].strip().strip(&quot;'\&quot;&quot;)))
+            if p.suffix in {&quot;.py&quot;, &quot;.js&quot;, &quot;.ts&quot;, &quot;.mjs&quot;}:
+                for rx, kind in ((READ_REQ, &quot;required&quot;), (READ_OPT, &quot;optional&quot;)):
+                    for m in rx.finditer(line):
+                        reads.setdefault(m[1] or m[2], []).append((f&quot;{rel}:{n}&quot;, kind))
+        if p.name in {&quot;requirements.txt&quot;, &quot;pyproject.toml&quot;, &quot;package.json&quot;}:
+            sdks |= {s for s in IMPLICIT if re.search(rf&quot;[\&quot;'\s]?{s}\b&quot;, text)}
+    implicit = {v for s in sdks for v in IMPLICIT[s]}
+    rows, problems = [], 0
+    names = sorted(n for n in set(sets) | set(reads) if PROVIDER.search(n) or n in GATEWAY
+                   or n in implicit or n.startswith(&quot;MODEL_&quot;))
+    for name in names:
+        s, r = sets.get(name, []), reads.get(name, [])
+        if PROVIDER.search(name) and r:
+            verdict = &quot;STILL READ: this code path bypasses the one key&quot;; problems += 1
+        elif any(k == &quot;required&quot; for _, k in r) and not s:
+            verdict = &quot;MISSING: required but set nowhere&quot;; problems += 1
+        elif name in implicit and s:
+            verdict = &quot;IMPLICIT: an SDK reads this with no code mentioning it; point it at the gateway or delete it&quot;
+        elif PROVIDER.search(name) and not r:
+            verdict = &quot;RETIRE: delete from .env files and CI secrets&quot;
+        else:
+            verdict = &quot;KEEP&quot;
+        for where, val in s:
+            if name.endswith(&quot;BASE_URL&quot;) and &quot;apiclaw.biz&quot; in val:
+                anth = name.startswith(&quot;ANTHROPIC&quot;)
+                if anth == val.rstrip(&quot;/&quot;).endswith(&quot;/v1&quot;):
+                    verdict += f&quot; | BAD URL at {where}: &quot; + (&quot;drop /v1&quot; if anth else &quot;add /v1&quot;); problems += 1
+            if name.startswith(&quot;MODEL_&quot;) and models and val and val not in models:
+                verdict += f&quot; | UNKNOWN MODEL {val!r} at {where}&quot;; problems += 1
+        rows.append((name, [w for w, _ in s], [w for w, _ in r], verdict))
+    return rows, problems
+
+if __name__ == &quot;__main__&quot;:
+    root = pathlib.Path(sys.argv[1] if len(sys.argv) &gt; 1 else &quot;.&quot;)
+    models = set(pathlib.Path(sys.argv[2]).read_text().split()) if len(sys.argv) &gt; 2 else None
+    rows, problems = audit(root, models)
+    for name, s, r, verdict in rows:
+        print(f&quot;{name}\n  set:  {', '.join(s) or '-'}\n  read: {', '.join(r) or '-'}\n  -&gt; {verdict}&quot;)
+    print(f&quot;\n{len(rows)} variables, {problems} problem(s)&quot;)
+    sys.exit(1 if problems else 0)
+</code></pre>
+<h2>What it found in a test project</h2>
+<p>My test project is halfway through a migration: three provider keys in <code>.env</code>, two in a GitHub Actions workflow, one module on the gateway, one calling <code>OpenAI()</code> with no arguments, and a legacy report reading <code>DEEPSEEK_API_KEY</code>. I passed the gateway's model list (one ID per line, from <code>/v1/models</code>):</p>
+<pre><code class="language-text">DEEPSEEK_API_KEY
+  set:  .env:3
+  read: app/legacy_report.py:3
+  -&gt; STILL READ: this code path bypasses the one key
+GEMINI_API_KEY
+  set:  .github/workflows/ci.yml:8
+  read: -
+  -&gt; RETIRE: delete from .env files and CI secrets
+LLM_BASE_URL
+  set:  docker-compose.yml:6, .env:5
+  read: app/llm.py:3
+  -&gt; KEEP | BAD URL at .env:5: add /v1
+MODEL_CHEAP
+  set:  .env:6
+  read: app/llm.py:5
+  -&gt; KEEP | UNKNOWN MODEL 'deepseek-chat' at .env:6
+OPENAI_API_KEY
+  set:  .env:1, .github/workflows/ci.yml:7
+  read: -
+  -&gt; IMPLICIT: an SDK reads this with no code mentioning it; point it at the gateway or delete it
+
+8 variables, 3 problem(s)
+</code></pre>
+<p>(Trimmed; the full run also lists <code>ANTHROPIC_API_KEY</code> as IMPLICIT and <code>LLM_API_KEY</code> and <code>MODEL_CODE</code> as KEEP.) Exit code 1. <code>deepseek-chat</code> is DeepSeek's own model name; on the gateway the family is <code>apiclaw/deepseek-v4-flash</code>, so that value would have failed on the first call. The <code>OPENAI_API_KEY</code> verdict is the one that covers <code>app/summarize.py</code>, the file that never mentions a key.</p>
+<p>After the fixes (stray modules import the shared client, provider keys removed, <code>/v1</code> added, model ID corrected), the audit printed <code>4 variables, 0 problem(s)</code> and exited 0.</p>
+<h2>Prove it with only one key set</h2>
+<p>A clean audit is still a static check. The real test is running the app with <em>only</em> the gateway variables set. <code>env -i</code> starts from an empty environment, so nothing leaks in from your shell:</p>
+<pre><code class="language-python">&quot;&quot;&quot;Cut-over smoke: run with ONLY the gateway vars set. Anything that still
+needs an old provider key fails here instead of in production.&quot;&quot;&quot;
+import importlib, sys
+failed = 0
+for mod in [&quot;app.llm&quot;, &quot;app.summarize&quot;, &quot;app.legacy_report&quot;]:
+    try:
+        m = importlib.import_module(mod)
+        r = m.client.chat.completions.create(model=m.CHEAP, max_tokens=5,
+                messages=[{&quot;role&quot;: &quot;user&quot;, &quot;content&quot;: &quot;Reply with: ok&quot;}])
+        print(f&quot;{mod:20} OK   {r.model}&quot;)
+    except Exception as e:
+        failed += 1
+        print(f&quot;{mod:20} FAIL {type(e).__name__}: {e}&quot;)
+sys.exit(1 if failed else 0)
+</code></pre>
+<pre><code class="language-bash"># local mock on port 18931; in CI, use the real gateway URL and secret
+env -i PATH=&quot;$PATH&quot; PYTHONPATH=. LLM_API_KEY=sk-mock-only LLM_BASE_URL=http://127.0.0.1:18931/v1 \
+  MODEL_CHEAP=apiclaw/deepseek-v4-flash python smoke.py
+</code></pre>
+<p>On the unfixed project, <code>app.summarize</code> failed with "Missing credentials" and <code>app.legacy_report</code> with <code>KeyError: 'DEEPSEEK_API_KEY'</code>. Those are the two problems the audit had flagged: one STILL READ, one IMPLICIT. On the fixed project all three passed, and the mock logged three requests, all with the gateway key. Run it in CI with only the gateway secret, and revoke the old provider keys once it passes.</p>
+<p>Smoke runs cost requests. On APIClaw requests are weighted: Claude Sonnet counts as 2 requests, and Claude Opus and GPT-6 Sol as 3, against a daily quota that resets at 00:00 UTC. The same three calls on Sonnet use 6 requests a run.</p>
+<h2>The one client everything imports</h2>
+<p>Claude Code takes <code>https://apiclaw.biz</code> as its base URL (no /v1); OpenAI SDKs and OpenAI-compatible tools take <code>https://apiclaw.biz/v1</code>.</p>
+<pre><code class="language-python"># app/llm.py: the only place that knows about the gateway
+import os
+from openai import OpenAI
+
+client = OpenAI(
+    base_url=os.environ.get(&quot;LLM_BASE_URL&quot;, &quot;https://apiclaw.biz/v1&quot;),
+    api_key=os.environ[&quot;LLM_API_KEY&quot;],
+)
+CODE = os.environ.get(&quot;MODEL_CODE&quot;, &quot;apiclaw/claude-sonnet-5.5&quot;)    # weight 2
+CHEAP = os.environ.get(&quot;MODEL_CHEAP&quot;, &quot;apiclaw/deepseek-v4-flash&quot;)
+
+if __name__ == &quot;__main__&quot;:
+    r = client.chat.completions.create(model=CHEAP, max_tokens=5,
+            messages=[{&quot;role&quot;: &quot;user&quot;, &quot;content&quot;: &quot;Reply with: ok&quot;}])
+    print(r.model, r.choices[0].message.content)
+</code></pre>
+<p>Against the mock this printed <code>apiclaw/deepseek-v4-flash ok</code> (openai 3.68.0).</p>
+<h2>Where else one key can come from (checked Dec 2026)</h2>
+<table>
+<thead>
+<tr>
+<th>Option</th>
+<th>How you pay</th>
+<th>What happens to your old keys</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>APIClaw</td>
+<td>$19–$129/mo flat, 500–8,000 weighted requests/day; free 50-request trial</td>
+<td>Replaced by one key; no per-token metering</td>
+</tr>
+<tr>
+<td>OpenRouter</td>
+<td>Provider list price plus a 5.5% credit fee (8% on Business); free tier 50 requests/day</td>
+<td>Replaced by one key; 700+ models listed</td>
+</tr>
+<tr>
+<td>Requesty</td>
+<td>Model cost plus 5%; free tier 200 requests/day on free models</td>
+<td>Replaced by one key; 600+ models listed</td>
+</tr>
+<tr>
+<td>LiteLLM</td>
+<td>Open source, self-hosted proxy</td>
+<td>Provider keys move into your proxy config; apps get virtual keys</td>
+</tr>
+<tr>
+<td>Plugsky</td>
+<td>Hobby $8/mo (2,000 requests + 4M tokens/day), Starter $20/mo (4,000 requests + 10M tokens/day)</td>
+<td>Replaced by one key</td>
+</tr>
+</tbody>
+</table>
+<p>Use the <a href="https://ankita37105.github.io/llm-api-cost-notes/calculator.html">cost calculator</a> to compare your own volume, and the <a href="https://github.com/ankita37105/openai-compatible-api-gateways">list of OpenAI-compatible gateways</a> for more options.</p>
+<h2>When APIClaw isn't the right choice</h2>
+<ul>
+<li><strong>Low or bursty usage.</strong> If you send a few dozen requests on most days, per-token billing is usually cheaper than any flat plan.</li>
+<li><strong>You need a direct contract with Anthropic or OpenAI</strong>, for compliance or an enterprise agreement. A gateway doesn't give you that.</li>
+<li><strong>You want provider keys in your own infrastructure.</strong> Self-host a LiteLLM proxy.</li>
+<li><strong>Your busiest day goes over 8,000 weighted requests</strong>, the ceiling of the largest plan.</li>
+</ul>
+<p>APIClaw covers Claude, GPT, Gemini, DeepSeek, Qwen, Kimi, GLM, Mistral, Llama and more. Payment is crypto on site (card on request via <a href="https://t.me/Apiclaw_support">support</a>).</p>
+<h2>FAQ</h2>
+<p><strong>Can I just set <code>OPENAI_BASE_URL</code> and <code>OPENAI_API_KEY</code> to the gateway values instead of changing code?</strong>
+Yes, no-argument <code>OpenAI()</code> clients follow them. Named variables like <code>LLM_API_KEY</code> make reviews clearer, though.</p>
+<p><strong>Does the audit catch keys set in a hosting dashboard?</strong>
+Not directly; it only reads repo files. List the dashboard's variable names in a <code>.env.audit</code> file and they're treated as set.</p>
+<p><strong>When is it safe to revoke the old provider keys?</strong>
+After the audit shows nothing STILL READ or IMPLICIT and the <code>env -i</code> smoke run passes in CI with only the gateway secret.</p>
+<p><strong>Why would a valid-looking model ID fail?</strong>
+Provider-native and gateway names often differ. Keep model IDs in env vars and check them against the gateway's list.</p>
+<p><strong>Related reading:</strong> <a href="https://telegra.ph/How-do-I-get-one-API-key-for-all-AI-models-and-keep-my-existing-code-working-12-07">How do I get one API key for all AI models and keep my existing code working?</a> · <a href="https://telegra.ph/Whats-the-best-LLM-API-aggregator-if-your-app-already-juggles-three-provider-keys-10-31">What's the best LLM API aggregator if your app already juggles three provider keys?</a></p>
+</div>
+</body>
+</html>
