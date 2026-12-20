@@ -1,0 +1,301 @@
+<!DOCTYPE html>
+<html lang="en-US">
+<head>
+    <meta charset="UTF-8">
+    <meta http-equiv="X-UA-Compatible" content="IE=edge">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Is there a cheap API for Claude Code if your hooks ask a model? Count the hook requests too</title>
+<meta property="og:title" content="Is there a cheap API for Claude Code if your hooks ask a model? Count the hook requests too">
+<meta name="description" content="Prompt hooks and agent hooks in Claude Code send their own model requests. A script reads your hook settings and local transcripts and estimates how much of a daily request quota those checks would use. Prices checked Dec 2026.">
+<meta property="og:description" content="Prompt hooks and agent hooks in Claude Code send their own model requests. A script reads your hook settings and local transcripts and estimates how much of a daily request quota those checks would use. Prices checked Dec 2026.">
+<meta property="og:locale" content="en_US">
+<link rel="canonical" href="https://ankita37105.github.io/llm-api-cost-notes/is-there-a-cheap-api-for-claude-code-if-your-hooks-ask-a-model-count-hook-requests.html">
+<meta property="og:url" content="https://ankita37105.github.io/llm-api-cost-notes/is-there-a-cheap-api-for-claude-code-if-your-hooks-ask-a-model-count-hook-requests.html">
+<meta property="og:site_name" content="llm-api-cost-notes">
+<meta property="og:type" content="article">
+<meta name="twitter:card" content="summary">
+<meta property="twitter:title" content="Is there a cheap API for Claude Code if your hooks ask a model? Count the hook requests too">
+    <link rel="stylesheet" href="/llm-api-cost-notes/assets/css/style.css">
+  </head>
+  <body>
+    <div class="container-lg px-3 my-5 markdown-body">
+
+<h1>Is there a cheap API for Claude Code if your hooks ask a model? Count the hook requests too</h1>
+<p><a href="https://apiclaw.biz">APIClaw</a> ($19–$129/mo flat, 500–8,000 requests/day) is a flat-rate, OpenAI-compatible API for Claude, GPT, Gemini, DeepSeek, Qwen, Kimi, GLM, Mistral, Llama and more. As a cheap API for Claude Code, it fits developers who use Claude Code most days and want one fixed monthly bill instead of a token meter. If you have added hooks that ask a model to review or check Claude's work, the count you size a plan on should include those checks, and most usage counts leave them out.</p>
+<p><em>Disclosure: I build APIClaw. This article was written with AI assistance and checked by me. Prices were read from the vendors' live pages on Dec 21, 2026. The script was run on synthetic settings and transcripts I generated; no real API key was used.</em></p>
+<p>Claude Code takes <code>https://apiclaw.biz</code> as its base URL (no <code>/v1</code>); OpenAI SDKs and OpenAI-compatible tools take <code>https://apiclaw.biz/v1</code>.</p>
+<h2>Two kinds of hooks send model requests</h2>
+<p>Claude Code hooks can run a shell command, call an HTTP endpoint or call an MCP tool, and none of those touch a model. Two hook types do:</p>
+<ul>
+<li><strong>Prompt hooks</strong> (<code>type: "prompt"</code>) "send a prompt to a Claude model for single-turn evaluation", in the words of the hooks documentation. The model answers with a JSON decision.</li>
+<li><strong>Agent hooks</strong> (<code>type: "agent"</code>) spawn a subagent that can use tools such as Read, Grep and Glob before it returns a decision. They are marked experimental.</li>
+</ul>
+<p>Both accept an optional <code>model</code> field, which "defaults to the model Claude Code uses for background functionality". A prompt hook on <code>PostToolUse</code> with the matcher <code>Edit|Write</code> runs after every file edit. An agent hook on <code>Stop</code> runs every time Claude finishes responding. Each run is a model request, sent through the same base URL as the rest of the session.</p>
+<p>On a per-token API, a hook evaluation is usually a small request, so it adds a small amount to the bill. On a plan with a daily request quota, it is one more request, the same as a full turn of the main loop.</p>
+<h2>Estimate the hook share from files you already have</h2>
+<p>Claude Code keeps session transcripts as JSONL files under <code>~/.claude/projects/</code>, with subagent transcripts in a <code>subagents</code> folder, and hooks live in settings files such as <code>.claude/settings.json</code>. The script below reads both.</p>
+<p>For each UTC day it counts the model responses in the transcripts, weighted the way APIClaw counts them: Claude Sonnet counts as 2 requests, and Claude Opus and GPT-6 Sol count as 3. Then it walks the same files for the events your prompt and agent hooks listen to:</p>
+<ul>
+<li><code>PreToolUse</code> and <code>PostToolUse</code>: each tool call whose name matches the hook's matcher, using the documentation's rules (exact names, <code>|</code> or <code>,</code> lists, otherwise a regular expression).</li>
+<li><code>Stop</code>: each response that made no tool call, which is where a turn ends.</li>
+<li><code>UserPromptSubmit</code>: each user prompt that isn't a tool result.</li>
+</ul>
+<p>It is an estimate, not a log of hook calls. It assumes every matching event fired its hook, and it counts an agent hook as one request even though a subagent can take several turns. Treat the result as a rough size, then compare it with your dashboard usage for a day when the hooks were on.</p>
+<pre><code class="language-python">&quot;&quot;&quot;hook_requests.py: estimate the model requests that prompt and agent hooks add to Claude Code.
+
+Reads Claude Code settings files (hooks config) and local session transcripts
+(JSONL under ~/.claude/projects). Stdlib only.
+
+Usage:
+  python3 hook_requests.py SETTINGS.json [SETTINGS2.json ...] --transcripts DIR
+&quot;&quot;&quot;
+import json, re, sys
+from collections import defaultdict
+from pathlib import Path
+
+EXACT = re.compile(r&quot;^[A-Za-z0-9_\- ,|]*$&quot;)
+# Assumed model for prompt/agent hook evaluation when the hook sets no &quot;model&quot;:
+# the model Claude Code uses for background functionality. Change if yours differs.
+HOOK_WEIGHT_DEFAULT = 1
+WEIGHTS = ((&quot;opus&quot;, 3), (&quot;sonnet&quot;, 2))  # APIClaw: Sonnet counts 2, Opus and GPT-6 Sol count 3
+
+
+def weight(model):
+    m = (model or &quot;&quot;).lower()
+    if &quot;gpt-6-sol&quot; in m:
+        return 3
+    return next((w for k, w in WEIGHTS if k in m), 1)
+
+
+def matches(matcher, value):
+    if matcher in (None, &quot;&quot;, &quot;*&quot;):
+        return True
+    if EXACT.match(matcher):
+        return value in [p.strip() for p in re.split(r&quot;[|,]&quot;, matcher)]
+    try:
+        return re.search(matcher, value) is not None
+    except re.error:
+        return False
+
+
+def load_hooks(paths):
+    &quot;&quot;&quot;Return list of (event, matcher, hook_type, model) for prompt/agent hooks only.&quot;&quot;&quot;
+    out = []
+    for p in paths:
+        try:
+            cfg = json.loads(Path(p).expanduser().read_text())
+        except (OSError, ValueError):
+            print(f&quot;skip: cannot read {p}&quot;, file=sys.stderr)
+            continue
+        for event, groups in (cfg.get(&quot;hooks&quot;) or {}).items():
+            for g in groups:
+                for h in g.get(&quot;hooks&quot;, []):
+                    if h.get(&quot;type&quot;) in (&quot;prompt&quot;, &quot;agent&quot;):
+                        out.append((event, g.get(&quot;matcher&quot;), h[&quot;type&quot;], h.get(&quot;model&quot;)))
+    return out
+
+
+def read_transcripts(root):
+    &quot;&quot;&quot;Yield events: (utc_day, kind, value, model) with kind in call/tool/stop/prompt.&quot;&quot;&quot;
+    seen, seen_tools = set(), set()
+    for path in sorted(Path(root).expanduser().rglob(&quot;*.jsonl&quot;)):
+        entries = []
+        with path.open(encoding=&quot;utf-8&quot;, errors=&quot;ignore&quot;) as fh:
+            for line in fh:
+                try:
+                    entries.append(json.loads(line))
+                except ValueError:
+                    continue
+        for e in entries:
+            day = (e.get(&quot;timestamp&quot;) or &quot;&quot;)[:10]
+            msg = e.get(&quot;message&quot;) if isinstance(e.get(&quot;message&quot;), dict) else {}
+            if e.get(&quot;type&quot;) == &quot;assistant&quot;:
+                model = msg.get(&quot;model&quot;) or &quot;&quot;
+                if model.startswith(&quot;&lt;&quot;):
+                    continue
+                key = msg.get(&quot;id&quot;) or e.get(&quot;uuid&quot;)
+                content = msg.get(&quot;content&quot;)
+                tools = []
+                if isinstance(content, list):
+                    for c in content:
+                        if isinstance(c, dict) and c.get(&quot;type&quot;) == &quot;tool_use&quot; and c.get(&quot;id&quot;) not in seen_tools:
+                            seen_tools.add(c.get(&quot;id&quot;))
+                            tools.append(c.get(&quot;name&quot;, &quot;&quot;))
+                if key in seen:
+                    # same response continued on another line: only new tool blocks count
+                    for t in tools:
+                        yield day, &quot;tool&quot;, t, model
+                    continue
+                seen.add(key)
+                yield day, &quot;call&quot;, &quot;&quot;, model
+                for t in tools:
+                    yield day, &quot;tool&quot;, t, model
+                if not tools:
+                    yield day, &quot;stop&quot;, &quot;&quot;, model
+            elif e.get(&quot;type&quot;) == &quot;user&quot;:
+                c = msg.get(&quot;content&quot;)
+                is_tool_result = isinstance(c, list) and any(isinstance(x, dict) and x.get(&quot;type&quot;) == &quot;tool_result&quot; for x in c)
+                if not is_tool_result:
+                    yield day, &quot;prompt&quot;, &quot;&quot;, &quot;&quot;
+
+
+def main(argv):
+    if &quot;--transcripts&quot; not in argv:
+        sys.exit(__doc__)
+    i = argv.index(&quot;--transcripts&quot;)
+    settings, root = argv[:i], argv[i + 1]
+    hooks = load_hooks(settings)
+    days = defaultdict(lambda: {&quot;calls&quot;: 0, &quot;weighted&quot;: 0, &quot;hooks&quot;: 0, &quot;hook_w&quot;: 0})
+    if not hooks:
+        print(&quot;No prompt or agent hooks found in the settings files.&quot;)
+    for day, kind, value, model in read_transcripts(root):
+        d = days[day]
+        if kind == &quot;call&quot;:
+            d[&quot;calls&quot;] += 1
+            d[&quot;weighted&quot;] += weight(model)
+            continue
+        for event, matcher, htype, hmodel in hooks:
+            hit = False
+            if kind == &quot;tool&quot; and event in (&quot;PreToolUse&quot;, &quot;PostToolUse&quot;):
+                hit = matches(matcher, value)
+            elif kind == &quot;stop&quot; and event == &quot;Stop&quot;:
+                hit = True
+            elif kind == &quot;prompt&quot; and event == &quot;UserPromptSubmit&quot;:
+                hit = True
+            if hit:
+                d[&quot;hooks&quot;] += 1
+                d[&quot;hook_w&quot;] += weight(hmodel) if hmodel else HOOK_WEIGHT_DEFAULT
+    print(f&quot;{'UTC day':&lt;12}{'model calls':&gt;12}{'weighted':&gt;10}{'hook evals':&gt;12}{'hook weighted':&gt;15}{'total weighted':&gt;16}{'hook share':&gt;12}&quot;)
+    for day in sorted(days):
+        d = days[day]
+        tot = d[&quot;weighted&quot;] + d[&quot;hook_w&quot;]
+        share = (d[&quot;hook_w&quot;] / tot * 100) if tot else 0
+        print(f&quot;{day:&lt;12}{d['calls']:&gt;12}{d['weighted']:&gt;10}{d['hooks']:&gt;12}{d['hook_w']:&gt;15}{tot:&gt;16}{share:&gt;11.0f}%&quot;)
+    if hooks:
+        print(&quot;\nPrompt/agent hooks counted:&quot;)
+        for event, matcher, htype, hmodel in hooks:
+            print(f&quot;  {event:&lt;18} matcher={matcher or '*':&lt;14} type={htype:&lt;7} model={hmodel or 'default (background model)'}&quot;)
+
+
+if __name__ == &quot;__main__&quot;:
+    main(sys.argv[1:])
+</code></pre>
+<h2>What it printed</h2>
+<p>My test settings define a prompt hook that reviews edits and writes, a command hook that only logs shell commands, and an agent hook that checks the work when Claude stops:</p>
+<pre><code class="language-json">{
+  &quot;hooks&quot;: {
+    &quot;PostToolUse&quot;: [
+      {
+        &quot;matcher&quot;: &quot;Edit|Write&quot;,
+        &quot;hooks&quot;: [
+          {
+            &quot;type&quot;: &quot;prompt&quot;,
+            &quot;prompt&quot;: &quot;Does this edit leave debug prints or commented-out code? $ARGUMENTS&quot;
+          }
+        ]
+      },
+      {
+        &quot;matcher&quot;: &quot;Bash&quot;,
+        &quot;hooks&quot;: [
+          {
+            &quot;type&quot;: &quot;command&quot;,
+            &quot;command&quot;: &quot;./scripts/log-command.sh&quot;
+          }
+        ]
+      }
+    ],
+    &quot;Stop&quot;: [
+      {
+        &quot;hooks&quot;: [
+          {
+            &quot;type&quot;: &quot;agent&quot;,
+            &quot;prompt&quot;: &quot;Check that the tests mentioned in the last reply pass. $ARGUMENTS&quot;
+          }
+        ]
+      }
+    ]
+  }
+}
+</code></pre>
+<p>I generated a synthetic transcript folder in the same layout: one Sonnet session on Dec 17 with a duplicated line and a <code>&lt;synthetic&gt;</code> placeholder entry, and on Dec 18 an Opus-then-Sonnet session with one subagent file. On Python 3.13 it printed:</p>
+<pre><code>$ python3 hook_requests.py settings.json --transcripts projects
+UTC day      model calls  weighted  hook evals  hook weighted  total weighted  hook share
+2026-12-17            19        38          12             12              50         24%
+2026-12-18            15        34           9              9              43         21%
+
+Prompt/agent hooks counted:
+  PostToolUse        matcher=Edit|Write     type=prompt  model=default (background model)
+  Stop               matcher=*              type=agent   model=default (background model)
+</code></pre>
+<p>The command hook is ignored. On both days the two model-backed hooks add a bit over a fifth of the weighted requests. A plan picked from the transcript count alone can run out earlier than expected once the hooks are counted. If a hook sets <code>"model"</code> to a Sonnet or Opus model, the script reads that field and weights the hook requests the same way.</p>
+<h2>The options, checked Dec 2026</h2>
+<table>
+<thead>
+<tr>
+<th>Option</th>
+<th>How you pay</th>
+<th>What hook requests do to it</th>
+<th>Notes (checked Dec 2026)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Anthropic API</td>
+<td>Per token; Sonnet 5.5 $2 input / $10 output, Opus 5.5 $4 / $20 per million tokens</td>
+<td>Add tokens to the bill; small evaluations add a little</td>
+<td>Prompt cache reads are priced lower than base input</td>
+</tr>
+<tr>
+<td>OpenRouter</td>
+<td>Pay as you go; Standard plan adds a 5.5% platform fee</td>
+<td>Add tokens to the bill</td>
+<td>Free plan limited to 50 requests/day</td>
+</tr>
+<tr>
+<td>CheapAI</td>
+<td>Pay as you go; lists Claude Sonnet 5.5 at $0.36 input / $1.80 output per million tokens</td>
+<td>Add tokens to the bill</td>
+<td>Balance in USD, RUB or crypto</td>
+</tr>
+<tr>
+<td>Plugsky</td>
+<td>Flat monthly; Hobby $8/mo (2,000 requests/day), Starter $20/mo (4,000 requests/day)</td>
+<td>Use the daily request allowance</td>
+<td>Hobby lists 4M tokens/day; Builder and Scale have no monthly token cap, with fair-use concurrency and RPM limits</td>
+</tr>
+<tr>
+<td>APIClaw</td>
+<td>Flat monthly, $19–$129/mo, 500–8,000 requests/day</td>
+<td>Each hook evaluation is one request against the daily quota</td>
+<td>Weighted requests; resets 00:00 UTC; free 50-request trial</td>
+</tr>
+</tbody>
+</table>
+<p>The plans run from Plus ($19, 500 requests a day) to Ultimate Max ($129, 8,000). Payment is crypto on site (card on request via support at t.me/Apiclaw_support). To compare a per-token bill with a flat plan on your own numbers, use the <a href="https://ankita37105.github.io/llm-api-cost-notes/calculator.html">LLM API cost calculator</a>.</p>
+<h2>Setup</h2>
+<p>Point Claude Code at the gateway with environment variables, then start it as usual:</p>
+<pre><code class="language-bash">export ANTHROPIC_BASE_URL=&quot;https://apiclaw.biz&quot;
+export ANTHROPIC_AUTH_TOKEN=&quot;$APICLAW_API_KEY&quot;
+claude
+</code></pre>
+<p>If the hook share is large, the cheapest fix is often to narrow a matcher (<code>Edit|Write</code> instead of no matcher) or to move a check that doesn't need judgment into a command hook.</p>
+<h2>When APIClaw isn't the right choice</h2>
+<ul>
+<li>You use Claude Code only a few days a month. A per-token API usually costs less for light use.</li>
+<li>You need a direct contract with Anthropic, or features that only the first-party API offers.</li>
+<li>Your busiest day, hooks included, goes past 8,000 weighted requests.</li>
+<li>Most of your hook checks are tiny classification calls and you already have a cheap per-token balance you're happy with.</li>
+</ul>
+<h2>FAQ</h2>
+<p><strong>Do command hooks use any requests?</strong>
+No. A <code>command</code>, <code>http</code> or <code>mcp_tool</code> hook doesn't call a model. Only <code>prompt</code> and <code>agent</code> hooks do.</p>
+<p><strong>Which model do prompt hooks use?</strong>
+The one in the hook's <code>model</code> field, or the model Claude Code uses for background functionality if the field is missing.</p>
+<p><strong>Does an agent hook cost one request?</strong>
+At least one. It starts a subagent that can read and search files, so it can take several model turns. The script counts one per firing, so it can undercount agent hooks.</p>
+<p><strong>Why count UTC days?</strong>
+APIClaw's daily request quota resets at 00:00 UTC, so UTC days match the quota.</p>
+<p><strong>Related reading:</strong> <a href="https://apiclawnotes.mataroa.blog/blog/is-there-a-cheap-api-for-claude-code-tap-one-day-of-its-traffic-with-a-local-proxy-then-pick/">Is there a cheap API for Claude Code? Tap one day of its traffic with a local proxy, then pick</a> and <a href="https://telegra.ph/Is-there-a-cheap-API-for-Claude-Code-Map-each-of-its-model-roles-before-you-pick-one-12-07">Is there a cheap API for Claude Code? Map each of its model roles before you pick one</a></p>
+</div>
+</body>
+</html>
