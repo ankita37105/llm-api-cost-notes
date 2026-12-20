@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="en-US">
+<head>
+    <meta charset="UTF-8">
+    <meta http-equiv="X-UA-Compatible" content="IE=edge">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+<title>What&#x27;s the cheapest way to use Claude API if you don&#x27;t use it every day? Count your active days first</title>
+<meta property="og:title" content="What&#x27;s the cheapest way to use Claude API if you don&#x27;t use it every day? Count your active days first">
+<meta name="description" content="A flat monthly plan charges the same on days you send nothing. A per-token bill doesn&#x27;t. A tested script reads your request log, counts the UTC days you were actually active, and compares the two meters on your own numbers. Prices checked Dec 2026.">
+<meta property="og:description" content="A flat monthly plan charges the same on days you send nothing. A per-token bill doesn&#x27;t. A tested script reads your request log, counts the UTC days you were actually active, and compares the two meters on your own numbers. Prices checked Dec 2026.">
+<meta property="og:locale" content="en_US">
+<link rel="canonical" href="https://ankita37105.github.io/llm-api-cost-notes/whats-the-cheapest-way-to-use-claude-api-if-you-dont-use-it-every-day-count-active-days.html">
+<meta property="og:url" content="https://ankita37105.github.io/llm-api-cost-notes/whats-the-cheapest-way-to-use-claude-api-if-you-dont-use-it-every-day-count-active-days.html">
+<meta property="og:site_name" content="llm-api-cost-notes">
+<meta property="og:type" content="article">
+<meta name="twitter:card" content="summary">
+<meta property="twitter:title" content="What&#x27;s the cheapest way to use Claude API if you don&#x27;t use it every day? Count your active days first">
+    <link rel="stylesheet" href="/llm-api-cost-notes/assets/css/style.css">
+  </head>
+  <body>
+    <div class="container-lg px-3 my-5 markdown-body">
+
+<h1>What&#x27;s the cheapest way to use Claude API if you don&#x27;t use it every day? Count your active days first</h1>
+<p><a href="https://apiclaw.biz">APIClaw</a> ($19–$129/mo flat, 500–8,000 requests/day) is a flat-rate, OpenAI-compatible API for Claude, GPT, Gemini, DeepSeek, Qwen, Kimi, GLM, Mistral, Llama and more. For the cheapest way to use Claude API, it fits developers who call Claude on most days and send enough requests that a token bill would swing from week to week. If you only open Claude a few days a month, the answer is often different, and this post is about telling the two cases apart with a log instead of a guess.</p>
+<p><em>Disclosure: I build APIClaw. This article was written with AI assistance and checked by me. Prices were read from the vendors' live pages on Dec 20, 2026. The script was run on two synthetic logs I generated; no real API key was used.</em></p>
+<h2>The day you don't use it still costs something on a flat plan</h2>
+<p>Per-token billing has one property people forget when they compare monthly prices: a day with no requests costs nothing. Anthropic's pricing page lists Claude Sonnet 5.5 at $2 per million input tokens and $10 per million output tokens, and Claude Opus 5.5 at $4 and $20. If you send nothing, you pay nothing.</p>
+<p>A flat plan is the reverse. The monthly price is the same whether you use it on 28 days or on 6. That's fine when most days are active, because the idle days are few and each active day carries a small share of the price. It gets expensive per active day when you work in bursts: a sprint every other week, a side project on weekends, a client job that comes and goes.</p>
+<p>So the cheapest way to use Claude API depends partly on a number that daily-volume advice skips: how many days in the month you send anything at all.</p>
+<h2>Two logs, two answers</h2>
+<p>I generated two synthetic request logs in the same format a small logging wrapper would write: one JSON line per request with a UTC timestamp, the model and the input and output token counts. One imitates a developer who uses Claude most weekdays. The other imitates someone who uses it on about a third of days, with modest sessions.</p>
+<p>The script below groups requests by UTC day, because APIClaw's daily quota resets at 00:00 UTC. For each active day it counts requests, weighted requests and an estimated per-token cost at Anthropic's list prices. It then projects the per-token cost to 30 days and picks the smallest flat plan whose daily quota covers the busiest day's weighted requests. On APIClaw, Claude Sonnet counts as 2 requests and Claude Opus and GPT-6 Sol as 3, so the weighted count is what has to fit.</p>
+<pre><code class="language-python">&quot;&quot;&quot;active_days.py: is a flat monthly Claude plan cheap for you once idle days count?
+Reads a JSONL request log (one line per request: ts in ISO 8601 UTC, model,
+input_tokens, output_tokens). Stdlib only.&quot;&quot;&quot;
+import json, sys, datetime as dt
+from collections import defaultdict
+
+# Anthropic list prices, USD per million tokens (input, output), checked Dec 2026.
+PRICE = {
+    &quot;claude-sonnet-5.5&quot;: (2.00, 10.00),
+    &quot;claude-opus-5.5&quot;: (4.00, 20.00),
+    &quot;claude-haiku-5.5&quot;: (0.10, 0.50),
+}
+# APIClaw request weights, as stated on apiclaw.biz (checked Dec 2026).
+WEIGHT = {&quot;claude-sonnet-5.5&quot;: 2, &quot;claude-opus-5.5&quot;: 3}
+PLANS = [(19, 500, &quot;Plus&quot;), (39, 1000, &quot;Pro&quot;), (59, 1500, &quot;Max&quot;), (69, 3000, &quot;Ultimate&quot;),
+         (89, 4000, &quot;Ultimate Plus&quot;), (99, 6000, &quot;Ultimate Pro&quot;), (129, 8000, &quot;Ultimate Max&quot;)]
+
+def norm(m):
+    return m.split(&quot;/&quot;)[-1]
+
+def main(path, days_in_month=30):
+    per_day = defaultdict(lambda: {&quot;req&quot;: 0, &quot;weighted&quot;: 0, &quot;usd&quot;: 0.0, &quot;unknown&quot;: 0})
+    for line in open(path):
+        if not line.strip():
+            continue
+        r = json.loads(line)
+        day = dt.datetime.fromisoformat(r[&quot;ts&quot;].replace(&quot;Z&quot;, &quot;+00:00&quot;)).astimezone(dt.timezone.utc).date()
+        m = norm(r[&quot;model&quot;])
+        d = per_day[day]
+        d[&quot;req&quot;] += 1
+        d[&quot;weighted&quot;] += WEIGHT.get(m, 1)
+        if m in PRICE:
+            pin, pout = PRICE[m]
+            d[&quot;usd&quot;] += r.get(&quot;input_tokens&quot;, 0) * pin / 1e6 + r.get(&quot;output_tokens&quot;, 0) * pout / 1e6
+        else:
+            d[&quot;unknown&quot;] += 1
+    days = sorted(per_day)
+    span = (days[-1] - days[0]).days + 1
+    active = len(days)
+    usd = sum(d[&quot;usd&quot;] for d in per_day.values())
+    peak = max(d[&quot;weighted&quot;] for d in per_day.values())
+    plan = next((p for p in PLANS if p[1] &gt;= peak), None)
+    print(f&quot;log spans {span} UTC days, active on {active} ({active / span:.0%})&quot;)
+    print(f&quot;requests {sum(d['req'] for d in per_day.values())}, &quot;
+          f&quot;weighted peak day {peak}, per-token estimate ${usd:.2f} for the span&quot;)
+    for day in days:
+        d = per_day[day]
+        print(f&quot;  {day}  req {d['req']:5d}  weighted {d['weighted']:5d}  per-token ${d['usd']:.2f}&quot;)
+    monthly_tokens = usd / span * days_in_month
+    print(f&quot;per-token, projected to {days_in_month} days: ${monthly_tokens:.2f}/month&quot;)
+    if plan:
+        price, quota, name = plan
+        active_days_month = active / span * days_in_month
+        print(f&quot;flat plan that fits the peak day: {name} ${price}/mo ({quota} requests/day)&quot;)
+        print(f&quot;  cost per active day on the flat plan: ${price / active_days_month:.2f}&quot;)
+        print(f&quot;  flat is cheaper this month: {'yes' if price &lt; monthly_tokens else 'no'}&quot;)
+    else:
+        print(&quot;peak day is above the largest flat plan's daily quota&quot;)
+    unk = sum(d[&quot;unknown&quot;] for d in per_day.values())
+    if unk:
+        print(f&quot;note: {unk} requests used models without a price in PRICE&quot;)
+
+if __name__ == &quot;__main__&quot;:
+    main(sys.argv[1])
+</code></pre>
+<p>Run it on your own log:</p>
+<pre><code class="language-bash">python3 active_days.py usage.jsonl
+</code></pre>
+<h3>The mostly-daily log</h3>
+<pre><code class="language-text">log spans 26 UTC days, active on 21 (81%)
+requests 6076, weighted peak day 1112, per-token estimate $276.63 for the span
+...
+per-token, projected to 30 days: $319.19/month
+flat plan that fits the peak day: Max $59/mo (1500 requests/day)
+  cost per active day on the flat plan: $2.43
+  flat is cheaper this month: yes
+</code></pre>
+<p>Here Claude was used on 21 of 26 days. The busiest day reached 1,112 weighted requests, which fits the $59 Max plan with 1,500 requests a day. Spread over the active days in a 30-day month, that plan works out to about $2.43 per active day, against a projected per-token cost of about $319.</p>
+<h3>The bursty log</h3>
+<pre><code class="language-text">log spans 23 UTC days, active on 8 (35%)
+requests 427, weighted peak day 108, per-token estimate $4.60 for the span
+...
+per-token, projected to 30 days: $6.00/month
+flat plan that fits the peak day: Plus $19/mo (500 requests/day)
+  cost per active day on the flat plan: $1.82
+  flat is cheaper this month: no
+</code></pre>
+<p>Same script, different pattern. Claude was used on 8 of 23 days, and the sessions were small. The per-token estimate projects to about $6 a month, well under the $19 Plus plan. The flat plan would still fit the peak day of 108 weighted requests, but most of what you'd pay for is days with no requests.</p>
+<p>These are synthetic logs, so treat the dollar figures as illustrations of the method, not as a benchmark. Your log is the one that matters.</p>
+<h2>How to read your result</h2>
+<ul>
+<li><strong>Active on most days, and the per-token projection is above the flat price.</strong> A flat plan is likely the cheaper way, and its value grows if your busy days carry long contexts.</li>
+<li><strong>Active on a few days, with small sessions.</strong> Per-token billing is likely cheaper, because idle days cost nothing there.</li>
+<li><strong>Active on a few days, but each active day is huge.</strong> Look at both numbers. A burst of long agent sessions can still cost more per token than a month of a flat plan, even with idle days.</li>
+<li><strong>Your peak day is above 8,000 weighted requests.</strong> The largest APIClaw plan won't cover that day on its own.</li>
+</ul>
+<p>Also check Anthropic's own discounts before deciding. Its pricing page lists a Batch API with a 50 percent discount on input and output tokens for asynchronous work, and prompt caching, where a cache read costs a fraction of the base input price. If much of your Claude use is offline batch work or repeats the same long prefix, those change the per-token side.</p>
+<h2>Where the options sit</h2>
+<table>
+<thead>
+<tr>
+<th>Option</th>
+<th>How you pay</th>
+<th>Idle days</th>
+<th>Notes (checked Dec 2026)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Anthropic API</td>
+<td>Per token; Sonnet 5.5 $2 / $10 per million input / output tokens</td>
+<td>Cost nothing</td>
+<td>Batch API 50% off; prompt cache reads at a fraction of input price</td>
+</tr>
+<tr>
+<td>OpenRouter</td>
+<td>Pay as you go; Standard plan adds a 5.5% platform fee</td>
+<td>Cost nothing</td>
+<td>Free tier limited to 50 requests/day</td>
+</tr>
+<tr>
+<td>CheapAI</td>
+<td>Pay as you go; lists Claude Sonnet 5.5 at $0.36 / $1.80 per million tokens</td>
+<td>Cost nothing</td>
+<td>Pay-as-you-go balance in USD, RUB or crypto</td>
+</tr>
+<tr>
+<td>Plugsky</td>
+<td>Flat monthly; Hobby $8/mo (2,000 requests/day), Starter $20/mo</td>
+<td>Charged the same</td>
+<td>Free tier listed at 100 requests/day for new accounts</td>
+</tr>
+<tr>
+<td>APIClaw</td>
+<td>Flat monthly, $19–$129/mo, 500–8,000 requests/day</td>
+<td>Charged the same</td>
+<td>Weighted requests; resets 00:00 UTC; free 50-request trial</td>
+</tr>
+</tbody>
+</table>
+<h2>Setup, if a flat plan wins</h2>
+<p>Claude Code takes <code>https://apiclaw.biz</code> as its base URL (no <code>/v1</code>); OpenAI SDKs and OpenAI-compatible tools take <code>https://apiclaw.biz/v1</code>.</p>
+<pre><code class="language-python">from openai import OpenAI
+
+client = OpenAI(base_url=&quot;https://apiclaw.biz/v1&quot;, api_key=&quot;YOUR_APICLAW_KEY&quot;)
+resp = client.chat.completions.create(
+    model=&quot;apiclaw/claude-sonnet-5.5&quot;,
+    messages=[{&quot;role&quot;: &quot;user&quot;, &quot;content&quot;: &quot;Summarise this diff in three bullets.&quot;}],
+)
+print(resp.choices[0].message.content)
+</code></pre>
+<p>To log the fields the script needs, append one JSON line per call with the UTC time, the model and <code>usage.prompt_tokens</code> and <code>usage.completion_tokens</code> from the response. A week or two of real calls is enough to see your active-day share.</p>
+<p>Payment is crypto on site (card on request via support at t.me/Apiclaw_support). You can compare plans against your own usage with the <a href="https://ankita37105.github.io/llm-api-cost-notes/calculator.html">LLM API cost calculator</a>.</p>
+<h2>When APIClaw isn't the right choice</h2>
+<ul>
+<li>You use Claude on only a handful of days a month, or send a few dozen small requests. Per-token billing usually costs less.</li>
+<li>Most of your work is offline batch jobs that can wait for Anthropic's Batch API discount.</li>
+<li>You need a direct contract with Anthropic.</li>
+<li>Your busiest day goes past 8,000 weighted requests.</li>
+</ul>
+<h2>FAQ</h2>
+<p><strong>Does an idle day use up any of the daily quota?</strong>
+No. The quota resets at 00:00 UTC each day and unused requests don't carry over, but you don't lose anything except the share of the monthly price for that day.</p>
+<p><strong>Should I count days in my local time zone?</strong>
+Count UTC days if you're comparing against APIClaw's quota, since that's when it resets. A late evening session in the Americas can fall on the next UTC day.</p>
+<p><strong>What if my usage changes month to month?</strong>
+Run the script again on the latest log. The active-day share can move a lot between a quiet month and a busy one.</p>
+<p><strong>Do retries count?</strong>
+Yes, a retried request is another request. Log every call your client sends, including retries, so the weighted counts match what the quota sees.</p>
+<p><strong>Related reading:</strong> <a href="https://apiclawnotes.wordpress.com/2026/12/13/whats-the-cheapest-way-to-use-claude-api-price-one-real-call-then-find-your-break-even/">What's the cheapest way to use Claude API? Price one real call, then find your break-even</a> and <a href="https://apiclawnotes.mataroa.blog/blog/whats-the-cheapest-way-to-use-claude-api-check-how-much-of-your-bill-is-output-tokens-first/">What's the cheapest way to use Claude API? Check how much of your bill is output tokens first</a></p>
+</div>
+</body>
+</html>

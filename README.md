@@ -138,3 +138,4 @@ Guides:
 - [What's the cheapest LLM API for coding when every request carries 50K tokens of repo context?](cheapest-llm-api-for-coding-when-every-request-carries-repo-context.html)
 - [What's the best OpenRouter alternative if most of your spend goes to one or two models?](best-openrouter-alternative-when-spend-goes-to-one-or-two-models.html)
 - [Moving to one API key for all AI models: which old provider keys and env vars can you actually delete?](one-api-key-for-all-ai-models-which-old-env-vars-can-you-delete.html)
+- [What's the cheapest way to use Claude API if you don't use it every day? Count your active days first](whats-the-cheapest-way-to-use-claude-api-if-you-dont-use-it-every-day-count-active-days.html)
