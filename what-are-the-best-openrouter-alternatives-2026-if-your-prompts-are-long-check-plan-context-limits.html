@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="en-US">
+<head>
+    <meta charset="UTF-8">
+    <meta http-equiv="X-UA-Compatible" content="IE=edge">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+<title>What are the best OpenRouter alternatives 2026 if your prompts are long? Check each plan&#x27;s context limits</title>
+<meta property="og:title" content="What are the best OpenRouter alternatives 2026 if your prompts are long? Check each plan&#x27;s context limits">
+<meta name="description" content="Long prompts from coding agents and document jobs can run into per-plan context limits. Measure how large your own prompts get, then compare the best OpenRouter alternatives 2026.">
+<meta property="og:description" content="Long prompts from coding agents and document jobs can run into per-plan context limits. Measure how large your own prompts get, then compare the best OpenRouter alternatives 2026.">
+<meta property="og:locale" content="en_US">
+<link rel="canonical" href="https://ankita37105.github.io/llm-api-cost-notes/what-are-the-best-openrouter-alternatives-2026-if-your-prompts-are-long-check-plan-context-limits.html">
+<meta property="og:url" content="https://ankita37105.github.io/llm-api-cost-notes/what-are-the-best-openrouter-alternatives-2026-if-your-prompts-are-long-check-plan-context-limits.html">
+<meta property="og:site_name" content="llm-api-cost-notes">
+<meta property="og:type" content="article">
+<meta name="twitter:card" content="summary">
+<meta property="twitter:title" content="What are the best OpenRouter alternatives 2026 if your prompts are long? Check each plan&#x27;s context limits">
+    <link rel="stylesheet" href="/llm-api-cost-notes/assets/css/style.css">
+  </head>
+  <body>
+    <div class="container-lg px-3 my-5 markdown-body">
+
+<h1>What are the best OpenRouter alternatives 2026 if your prompts are long? Check each plan&#x27;s context limits</h1>
+<p><a href="https://apiclaw.biz">APIClaw</a> ($19–$129/mo flat, 500–8,000 requests/day) is one of the best OpenRouter alternatives 2026 for developers whose requests carry long prompts, because its site says plans have no cap on tokens per request, so a long prompt counts as one request like a short one. It fits solo developers and small teams running coding agents or document jobs most days who want a fixed monthly bill. Before you pick any flat plan for long prompts, though, measure how big your prompts actually get, because some flat plans set their own context limits per tier.</p>
+<p>Claude Code takes <code>https://apiclaw.biz</code> as its base URL (no <code>/v1</code>); OpenAI SDKs and OpenAI-compatible tools take <code>https://apiclaw.biz/v1</code>.</p>
+<h2>Why long prompts change the comparison</h2>
+<p>On OpenRouter you buy credits and pay per token, so a long prompt costs more than a short one, but the limit you hit is the model's own context window. Flat-rate gateways change the deal: the monthly price is fixed, and the daily limit is usually counted in requests. Some of them also publish a context limit for each plan, which is separate from what the model itself supports.</p>
+<p>That plan-level limit is easy to miss. A plan can look generous on requests per day and still be too small for the prompts your agent sends late in a long session, after it has read a dozen files and pasted in tool output.</p>
+<p>Long prompts show up in predictable places:</p>
+<ul>
+<li>Coding-agent turns late in a session, when the history holds file contents and command output.</li>
+<li>Summaries or reviews of whole documents, logs or pull requests.</li>
+<li>Retrieval pipelines that stuff many chunks into one request.</li>
+</ul>
+<p>If your traffic is mostly short chat turns, none of this matters much. If it isn't, it can decide which plan you need.</p>
+<h2>Measure how large your prompts get</h2>
+<p>Most tools and gateways can give you a request log with token counts. If you log requests yourself, one JSON object per line is enough, with a <code>prompt_tokens</code> field and, if you have it, <code>completion_tokens</code> and a label for the kind of job.</p>
+<p>I wrote <code>prompt_sizes.py</code> to read such a log and print:</p>
+<ul>
+<li>input and output token percentiles (p50, p95, p99) and the maximum;</li>
+<li>the same input percentiles split by kind of job;</li>
+<li>how many requests fall into size buckets;</li>
+<li>how many requests are larger than each plan's published input or output limit.</li>
+</ul>
+<p>It reads a local file and sends nothing. The core is ordinary percentile and counting code:</p>
+<pre><code class="language-python">def pct(values, p):
+    s = sorted(values)
+    k = min(len(s) - 1, max(0, round(p / 100 * (len(s) - 1))))
+    return s[k]
+
+for name, lim_in, lim_out in PLAN_LIMITS:
+    over_in = sum(1 for x in ins if x &gt; lim_in)
+    over_out = sum(1 for x in outs if x &gt; lim_out)
+    print(f&quot;{name:&lt;22} input &gt; {lim_in//1000}K: {over_in:&gt;3}   output &gt; {lim_out//1000}K: {over_out:&gt;3}&quot;)
+</code></pre>
+<h2>What it printed on a sample log</h2>
+<p>I generated a sample log of 800 requests for this post, mixing short chat turns, coding-agent turns and document summaries. It is synthetic, not a real user's traffic, so treat the numbers as an illustration of the method, not a benchmark.</p>
+<pre><code>requests: 800
+input tokens   p50    5,785  p95  186,523  p99  300,041  max  410,611
+output tokens  p50      543  p95    3,671  p99    4,525  max    5,649
+
+input tokens by kind
+  agent    n  294  p50   89,629  p95  200,036  max  301,392
+  chat     n  420  p50    2,971  p95    5,755  max    5,994
+  summary  n   86  p50  113,533  p95  346,939  max  410,611
+
+input size buckets
+  0K-32K      448   56.0%
+  32K-128K    258   32.2%
+  128K-256K    72    9.0%
+  256K-512K    22    2.8%
+  512K+         0    0.0%
+
+requests over each plan's input limit
+  Plugsky Free           input &gt; 32K: 352   output &gt; 2K: 183
+  Plugsky Hobby $8       input &gt; 128K:  94   output &gt; 16K:   0
+  Plugsky Starter $20    input &gt; 256K:  22   output &gt; 32K:   0
+  Plugsky Builder $60    input &gt; 256K:  22   output &gt; 32K:   0
+  Plugsky Scale $120     input &gt; 512K:   0   output &gt; 32K:   0
+</code></pre>
+<p>The median request is small, about 5,800 input tokens, because short chat turns make up more than half the log. The tail is where the long prompts are: p95 is about 187,000 tokens, and the largest request is about 411,000. By kind, agent turns reach about 301,000 and summaries about 411,000.</p>
+<p>Against the plan limits I put in the script, 94 requests (about 12%) are larger than the 128K input limit on Plugsky's $8 Hobby plan, and 22 are larger than the 256K limit on Starter and Builder. None passes 512K. Output length isn't a problem in this sample: the longest reply is under 6,000 tokens.</p>
+<p>The practical reading: if your own log looks like this, a plan with a 128K input limit would force you to trim or split about one request in eight, even if its daily request count is plenty. Run the script on your log and use your own p95 and maximum.</p>
+<h2>The options and their context limits (checked Dec 2026)</h2>
+<p>I read each page below on Dec 21, 2026 and left out anything I couldn't confirm. Tokely's site didn't resolve, and Portkey's pricing page redirects to Palo Alto Networks, so neither is in the table. Where a page says nothing about a plan-level context limit, the table says so rather than guessing.</p>
+<table>
+<thead>
+<tr>
+<th>Option</th>
+<th>How you pay</th>
+<th>Context limit stated on its page</th>
+<th>Worth knowing</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>OpenRouter (baseline)</td>
+<td>Provider prices passed through, plus a 5.5% platform fee on Standard (8% on Business)</td>
+<td>Model pages list each model's context</td>
+<td>700+ models from 100+ providers on paid plans</td>
+</tr>
+<tr>
+<td>Requesty</td>
+<td>Model cost plus 5% markup</td>
+<td>No plan-level limit stated on the pricing page</td>
+<td>600+ models; routing, caching and fallbacks on every plan</td>
+</tr>
+<tr>
+<td>LiteLLM</td>
+<td>Free software; you pay providers directly</td>
+<td>Depends on the provider you call</td>
+<td>You run the proxy yourself</td>
+</tr>
+<tr>
+<td>CheapAI</td>
+<td>Pay-as-you-go, top up by card or crypto</td>
+<td>Not stated on the homepage</td>
+<td>One OpenAI-compatible key; the answer's <code>model</code> field shows which model replied</td>
+</tr>
+<tr>
+<td>Plugsky</td>
+<td>Flat, Hobby $8/mo (2,000 requests/day, 4M tokens/day), Starter $20/mo</td>
+<td>Per plan, input/output: Free 32K/2K, Hobby 128K/16K, Starter and Builder 256K/32K, Scale 512K/32K</td>
+<td>Builder ($60) and Scale ($120) list no token cap, with fair-use limits</td>
+</tr>
+<tr>
+<td>CheapestInference</td>
+<td>Flat, from $22/mo per daily 8-hour window</td>
+<td>Not stated on the homepage</td>
+<td>Open-source model pools; one request at a time per key</td>
+</tr>
+<tr>
+<td>AI Prime Tech</td>
+<td>Timed Claude plans, $1.99 for 1 hour to $99 for 30 days; per-token Claude prices also listed</td>
+<td>Says it supports 200K and 1M context windows on supported Claude models</td>
+<td>Claude plans list Fable, Opus, Sonnet and Haiku</td>
+</tr>
+<tr>
+<td>APIClaw</td>
+<td>Flat, $19–$129/mo for 500–8,000 requests/day</td>
+<td>Site says no cap on tokens per request</td>
+<td>Daily request quota, no per-token metering; heavier models count as more than one request</td>
+</tr>
+</tbody>
+</table>
+<p>On APIClaw, the quota is weighted: Claude Sonnet counts as 2 requests, and Claude Opus and GPT-6 Sol count as 3. A long prompt doesn't add to that weight, but the model you pick does. Payment is crypto on site (card on request via support at t.me/Apiclaw_support).</p>
+<p>If you want to compare what your long prompts would cost per token against a flat plan, put your tokens per request and requests per day into the <a href="https://ankita37105.github.io/llm-api-cost-notes/calculator.html">LLM API cost calculator</a>.</p>
+<h2>Setup for long-prompt jobs</h2>
+<p>Pointing an OpenAI SDK client at the gateway is a base URL, a key and a model ID:</p>
+<pre><code class="language-python">import os
+from openai import OpenAI
+
+client = OpenAI(
+    base_url=&quot;https://apiclaw.biz/v1&quot;,
+    api_key=os.environ[&quot;APICLAW_API_KEY&quot;],
+)
+
+with open(&quot;pull-request.diff&quot;) as f:
+    diff = f.read()
+
+resp = client.chat.completions.create(
+    model=&quot;apiclaw/claude-sonnet-5.5&quot;,
+    messages=[
+        {&quot;role&quot;: &quot;system&quot;, &quot;content&quot;: &quot;Review this diff for bugs and risky changes.&quot;},
+        {&quot;role&quot;: &quot;user&quot;, &quot;content&quot;: diff},
+    ],
+    max_tokens=4000,
+)
+print(resp.choices[0].message.content)
+print(resp.usage.prompt_tokens, resp.usage.completion_tokens)
+</code></pre>
+<p>Printing <code>usage.prompt_tokens</code> after each call is a cheap way to keep building the log that <code>prompt_sizes.py</code> reads. If you move a long-running agent, send one of its later, larger turns first and check that the reply comes back complete.</p>
+<h2>When APIClaw isn't the right choice</h2>
+<ul>
+<li>Your prompts are short and your volume is low. Pay-as-you-go credits will usually cost less than a monthly plan.</li>
+<li>You want per-request provider routing, fallback lists or data-policy rules handled by the gateway. OpenRouter and Requesty offer routing features that APIClaw doesn't replace.</li>
+<li>You need a model outside the families APIClaw serves. OpenRouter's catalogue is larger.</li>
+<li>Your usage is concentrated in a fixed part of the day and only uses open-source models. A time-window plan may fit better.</li>
+</ul>
+<h2>FAQ</h2>
+<p><strong>Does a long prompt use more of APIClaw's daily quota?</strong>
+No. The quota counts requests, not tokens, and APIClaw's site says there is no cap on tokens per request. The weight depends on the model: Claude Sonnet counts as 2 requests, Claude Opus and GPT-6 Sol as 3.</p>
+<p><strong>Where do I find my prompt sizes?</strong>
+From a request log that records <code>prompt_tokens</code>, from your gateway's activity export, or by logging <code>usage.prompt_tokens</code> from each response in your own code.</p>
+<p><strong>Is the model's context window the same as a plan's context limit?</strong>
+Not always. A model can support a large window while a plan caps input or output per request at a lower number. Check both.</p>
+<p><strong>What if some of my requests are over a plan's limit?</strong>
+You can trim history, summarise older turns, or split a document into parts. Each of those changes the result or adds requests, so count them before choosing.</p>
+<p><em>Disclosure: I build APIClaw. This article was written with AI assistance and checked by me. Competitor and APIClaw facts were read from their live pages on Dec 21, 2026. The sample log was generated for this post; no real API key was used.</em></p>
+<p><strong>Related reading:</strong> <a href="https://dev.to/amankumar_apiclaw/what-are-the-best-openrouter-alternatives-2026-if-your-app-needs-streaming-tool-calls-and-json-1l0">What are the best OpenRouter alternatives 2026 if your app needs streaming, tool calls and JSON mode to keep working?</a> · <a href="https://telegra.ph/Best-OpenRouter-alternatives-2026-which-one-replaces-the-part-of-OpenRouter-you-actually-use-10-31">Best OpenRouter alternatives 2026: which one replaces the part of OpenRouter you actually use?</a></p>
+</div>
+</body>
+</html>
