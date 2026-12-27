@@ -141,3 +141,4 @@ Guides:
 - [What's the cheapest way to use Claude API if you don't use it every day? Count your active days first](whats-the-cheapest-way-to-use-claude-api-if-you-dont-use-it-every-day-count-active-days.html)
 - [Is there a cheap API for Claude Code if your hooks ask a model? Count the hook requests too](is-there-a-cheap-api-for-claude-code-if-your-hooks-ask-a-model-count-hook-requests.html)
 - [What are the best OpenRouter alternatives 2026 if your prompts are long? Check each plan's context limits](what-are-the-best-openrouter-alternatives-2026-if-your-prompts-are-long-check-plan-context-limits.html)
+- [Is there an unlimited Claude API subscription? Check which credential your tool is spending first](https://ankita37105.github.io/llm-api-cost-notes/is-there-an-unlimited-claude-api-subscription-check-which-credential-your-tool-spends.html)
